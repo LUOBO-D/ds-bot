@@ -11,6 +11,7 @@ import base64
 import hashlib
 import logging
 import mimetypes
+import re
 from pathlib import Path
 from typing import Any
 
@@ -21,7 +22,7 @@ from .store import Store
 
 log = logging.getLogger("qqbot.vision")
 
-PROMPT_VERSION = 3
+PROMPT_VERSION = 5
 
 DESCRIBE_PROMPT = (
     "这是 QQ 聊天里发来的一张图片。严格按两行输出，不要多余的话：\n"
@@ -36,9 +37,10 @@ SCENE_ONLY_PROMPT = (
 )
 
 STICKER_PROMPT = (
-    "这是 QQ 聊天里发来的一个表情包。严格按两行输出，不要多余的话：\n"
-    "【文字】图上文字逐字抄下来，没有就写「无」。\n"
-    "【表情】用一句中文（15 字以内）说表情和情绪。"
+    "这是 QQ 聊天里发来的一个表情包。用一行中文（25 字以内）描述："
+    "先点出画面主体和动作/表情（例如「粉发女孩皱眉托腮」），再说它此刻的情绪（例如「无奈苦笑」）；"
+    "图上有字就在最前面写「文字：…」，没有字就完全不提。"
+    "不要写「无」，不要分点，不要客套。"
 )
 
 
@@ -207,6 +209,124 @@ class Vision:
         return await self.describe_bytes(
             p.read_bytes(), mime=mime, sticker=sticker, ocr_text=ocr_text
         )
+
+
+_LABELS = (("【文字】", "文字："), ("【画面】", ""), ("【表情】", ""))
+
+
+FACE_NAMES = {
+    14: "微笑",
+    13: "呲牙",
+    12: "调皮",
+    6: "害羞",
+    21: "可爱",
+    20: "偷笑",
+    44: "坏笑",
+    178: "斜眼笑",
+    26: "惊恐",
+    49: "委屈",
+    9: "大哭",
+    66: "爱心",
+    63: "玫瑰",
+    79: "强",
+    89: "OK",
+    75: "月亮",
+    5: "难过",
+    1: "惊讶",
+    2: "撇嘴",
+    3: "色",
+    4: "发呆",
+    7: "闭嘴",
+    8: "睡",
+    10: "尴尬",
+    11: "发怒",
+    15: "敲打",
+    16: "冷汗",
+    17: "擦汗",
+    18: "抠鼻",
+    19: "鼓掌",
+    22: "抓狂",
+    23: "白眼",
+    24: "鄙视",
+    25: "饥饿",
+    27: "流泪",
+    28: "害羞",
+    29: "流汗",
+    30: "憨笑",
+    31: "悠闲",
+    32: "奋斗",
+    33: "咒骂",
+    34: "疑问",
+    35: "嘘",
+    36: "晕",
+    37: "折磨",
+    38: "衰",
+    39: "骷髅",
+    40: "惊讶",
+    41: "猪头",
+    42: "爱心",
+    43: "微笑",
+    64: "鼓掌",
+    65: "亲亲",
+    67: "咖啡",
+    68: "闪电",
+    69: "胜利",
+    70: "抱拳",
+    71: "握手",
+    72: "勾引",
+    73: "拳头",
+    74: "跳跳",
+    76: "太阳",
+    77: "礼物",
+    78: "赞",
+    80: "蛋糕",
+    81: "示爱",
+    82: "西瓜",
+    83: "月亮",
+    84: "啤酒",
+    85: "可乐",
+    86: "亲亲",
+    87: "爱心",
+    88: "可爱",
+    90: "强",
+    91: "胜利",
+    92: "握手",
+    93: "勾引",
+    94: "拥抱",
+    95: "拳头",
+    96: "跳跳",
+    97: "太阳",
+    98: "礼物",
+    99: "赞",
+    100: "蛋糕",
+    101: "示爱",
+    102: "西瓜",
+}
+
+
+def clean_summary(text: str) -> str:
+    """把识图结果整理成一行干净的话：去空文字段、去标签、合并空白。"""
+    lines = []
+    for raw in str(text or "").splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        for label, repl in _LABELS:
+            if line.startswith(label):
+                line = repl + line[len(label):].strip()
+                break
+        if line.startswith("文字："):
+            value = line[3:].strip()
+            if not value or value in ("无", "没有", "（无）", "(无)"):
+                continue
+            line = "文字：" + value
+        lines.append(line)
+    out = "；".join(line for line in lines if line)
+    # 兼容旧格式：标签出现在句子中间（「文字：xx 【表情】yy」）
+    out = re.sub(r"【[^】]{1,6}】", "；", out)
+    out = out.replace("文字：无", "").replace("文字：没有", "")
+    out = re.sub(r"；\s*；", "；", out)
+    return out.strip(" ；")
 
 
 def _ocr_text(result: Any) -> str:

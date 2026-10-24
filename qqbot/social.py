@@ -195,7 +195,7 @@ class Social:
                 comment_count=int(item.get("cmtnum") or 0),
                 like_count=int(item.get("likenum") or 0),
                 pic_count=len(item.get("pic") or []),
-                persona=personas.active(),
+                persona=personas.current(),
             )
             new_items.append({"id": feed_id, "tid": tid, "nickname": item.get("nickname"), "content": content})
 
@@ -230,7 +230,7 @@ class Social:
                 day=_today(),
                 kind="social",
                 tags=["qzone", "browse"],
-                persona=personas.active(),
+                persona=personas.current(),
             )
         except Exception:  # noqa: BLE001
             log.exception("写生活线失败（刷空间）")
@@ -261,7 +261,7 @@ class Social:
                 comment_count=int(item.get("cmtnum") or 0),
                 like_count=int(item.get("likenum") or 0),
                 pic_count=len(item.get("pic") or []),
-                persona=personas.active(),
+                persona=personas.current(),
             )
             new_items.append(
                 {"id": feed_id, "tid": tid, "nickname": item.get("nickname"), "content": content}
@@ -481,7 +481,7 @@ class Social:
                 day=_today(),
                 kind="social",
                 tags=["qzone", "interact"],
-                persona=personas.active(),
+                persona=personas.current(),
             )
         except Exception:  # noqa: BLE001
             log.exception("写生活线失败（互动）")
@@ -504,7 +504,7 @@ class Social:
         return " ".join(text.split())[:20]
 
     async def _latest_feed_of(self, *, uin: int | None = None) -> dict[str, Any] | None:
-        rows = self.store.feeds(limit=12, persona=personas.active())
+        rows = self.store.feeds(limit=12, persona=personas.current())
         self_id = int(getattr(self.onebot, "self_id", 0) or self.self_id or 0)
         for row in rows:
             if self_id and int(row.get("uin") or 0) == self_id:
@@ -594,7 +594,7 @@ class Social:
         if not settings.social_enabled:
             return ""
         self_id = int(getattr(self.onebot, "self_id", 0) or self.self_id or 0)
-        rows = self.store.feeds(limit=limit + 4, persona=personas.active())
+        rows = self.store.feeds(limit=limit + 4, persona=personas.current())
         feeds = [row for row in rows if not (self_id and int(row.get("uin") or 0) == self_id)]
         if not feeds:
             return ""

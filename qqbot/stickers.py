@@ -190,7 +190,7 @@ class StickerBook:
             rating=rating,
             sender_id=sender_id,
             message_id=message_id,
-            persona=personas.active(),
+            persona=personas.current(),
         )
         self.stats["saved"] += 1
         log.info("收藏表情包 id=%s rating=%.2f tags=%r summary=%r", sticker_id, rating, tags, summary[:40])

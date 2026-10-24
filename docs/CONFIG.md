@@ -26,10 +26,17 @@
 | `DEEPSEEK_API_KEY` | 空 | 任意 OpenAI 兼容服务的 key |
 | `DEEPSEEK_BASE` | `https://api.deepseek.com` | 服务地址（含 `/v1` 的写法因供应商而异） |
 | `DEEPSEEK_MODEL` | `deepseek-chat` | 聊天模型 |
+| `BACKGROUND_MODEL` | `deepseek-flash` | 后台任务（反思/日结/备忘/自我叙事）用哪个模型；它不吃聊天延迟，可以选推理档；返回空内容会自动回退 `DEEPSEEK_MODEL` |
 | `VISION_MODEL` | `deepseek-chat` | 识图模型（必须支持图片输入） |
 | `QB_BRAIN_TIMEOUT` | `120` | 单次模型调用超时（秒） |
 | `BRAIN_MAX_CONCURRENCY` | `4` | 同时进行的模型调用数 |
 | `BRAIN_QUEUE_TIMEOUT` | `30` | 排队超时，超时放弃本轮回复 |
+| `BRAIN_EMPTY_RETRIES` | `1` | 模型返回空内容时，同模型原地重试几次；仍空才回退备选模型 |
+| `BRAIN_EMPTY_RETRY_DELAY` | `0.8` | 原地重试前的等待秒数 |
+| `BRAIN_EMPTY_COOLDOWN` | `900` | 主模型连续空返回后降级多久（秒），期间直接走 `DEEPSEEK_FALLBACK_MODEL` |
+| `BRAIN_BALANCE_COOLDOWN` | `600` | 402 余额不足后的冷却（秒）；冷却期内直接失败、不打上游，并私聊 owner 告警一次 |
+| `BALANCE_ALERT_THRESHOLD` | `5` | 余额预警线（元）；低于它私聊 owner，24 小时内不重复；0 = 关闭巡检 |
+| `BALANCE_CHECK_SECONDS` | `21600` | 余额巡检间隔（秒），默认 6 小时 |
 | `BRAIN_PRESENCE_PENALTY` | `0.4` | 防复读 |
 | `BRAIN_FREQUENCY_PENALTY` | `0.3` | 防复读 |
 
@@ -61,10 +68,16 @@
 | `MEMORY_EVENTS_K` | `8` | 每轮注入的情节事件条数 |
 | `MEMORY_DAYS_K` | `3` | 注入最近几天的全局日结 |
 | `MEMORY_NOTES_K` | `3` | 注入几条「和你有关」的按人日结 |
+| `MEMORY_EPISODES_ENABLED` | `1` | 夜间巩固：把情节碎片重组成情节卡 |
+| `MEMORY_EPISODES_K` | `6` | 每轮注入几张情节卡（最近几天里按显著度挑） |
+| `MEMORY_EPISODES_DAYS` | `7` | 情节卡的回看窗口：只从最近几天里挑 |
+| `MEMORY_EPISODE_MIN_EVENTS` | `3` | 一天至少有几条碎片才值得巩固 |
+| `MEMORY_EPISODE_MAX_CARDS` | `8` | 一次巩固最多产出几张卡（碎片多时会分块，每块最多 4 张） |
 | `MEMORY_MEMO_ENABLED` | `1` | 当天备忘开关 |
 | `MEMORY_MEMO_MIN_MSGS` | `6` | 至少积累多少条新消息才压缩 |
 | `MEMORY_MEMO_MIN_SECONDS` | `180` | 两次压缩的最小间隔 |
 | `MEMORY_MEMO_MAX_MSGS` | `120` | 每批压缩的最大消息数 |
+| `MEMORY_MEMO_BATCH` | `60` | 一批压多少条；积压多时按批滚压推进，不再只取最后 120 条（`last_msg_id` 逐批前进） |
 | `MEMORY_MEMO_MAX_CHARS` | `1200` | 当天备忘字数上限（超出截断；这是压缩整个白天的上限） |
 | `REFLECTION_ENABLED` | `1` | 每轮对话后抽取事实/事件 |
 | `MOOD_ENABLED` | `1` | 情绪系统 |
@@ -86,6 +99,17 @@
 | `TRAITS_NOW_RETURN` | `0.06` | 每天「当前状态」朝基线回的比例 |
 | `TRAITS_BASE_QUIET_DAYS` / `BASE_RETURN` | `60` / `0.2` | 多少天没重事件后、基线极慢回出厂 |
 | `TRAITS_NARRATIVE_DAYS` | `7` | 每隔几天写一段自我叙事 |
+| `SELF_REVIEW_ENABLED` | `1` | 每晚只读翻一遍工程、出提案、发消息给 owner |
+| `SELF_REVIEW_TIME` | `23:40` | 到点后的第一次心跳触发 |
+| `SELF_REVIEW_MAX_ROUNDS` | `8` | 最多读几轮（每轮一次模型调用） |
+| `SELF_REVIEW_TIMEOUT` | `300` | 单次自省超时（秒），超过视为卡死，下一拍可接管重跑 |
+| `SELF_REVIEW_BACKOFF` | `3600` | 失败后的基础退避（秒），指数翻倍封顶 8 小时，落 kv 重启仍生效 |
+| `SELF_REVIEW_MODEL` | 空 | 留空则用主模型；final 要吐完整 JSON，建议填非推理模型（如 `deepseek-chat`） |
+| `SELF_REVIEW_NOTIFY` | `1` | 复盘发到 `OWNER_UID` 的 QQ；0 = 只落库 |
+| `LOVE_ENABLED` | `1` | 她自己的本子 `love/`；0 = 关掉注入和落盘（聊天里的块会原样发出去） |
+| `LOVE_DIR` | `love` | 本子目录（相对工程根，必须在工程内） |
+| `LOVE_MAX_CHARS` | `8000` | 单篇正文上限（字） |
+| `LOVE_DAILY_MAX` | `5` | 每天最多写几篇 |
 
 ## 5. 识图 / 语音 / 表情包
 
@@ -134,6 +158,19 @@
 | `SOCIAL_JUDGE_ENABLED` | `1` | 按自己喜好决定点不点赞 |
 | `SOCIAL_JUDGE_MIN_INTEREST` | `0.5` | 兴趣低于该值不点赞 |
 | `OWNER_UID` | `0` | 你自己的 QQ 号（区分「她的说说」与好友动态） |
+
+### 关系温度
+
+| 变量 | 默认 | 说明 |
+| --- | --- | --- |
+| `RELATIONSHIP_ENABLED` | `1` | 关系系统总开关 |
+| `RELATIONSHIP_INFLUENCE` | `1` | 是否让关系影响语气与主动度（0=只记录） |
+| `RELATIONSHIP_SEED_OWNER` | `35` | owner 初始好感 |
+| `RELATIONSHIP_SEED_DEFAULT` | `20` | 其他好友初始好感 |
+| `RELATIONSHIP_DAILY_CAP` | `8` | 每人每天好感增量上限 |
+| `RELATIONSHIP_DECAY_WARMTH` | `1.0` | 每天回落多少 |
+| `RELATIONSHIP_DECAY_TENSION` | `3.0` | 张力每天消退多少 |
+| `RELATIONSHIP_NEGLECT_DAYS` | `7` | 超过几天没说话算冷落 |
 
 ## 8. 调参建议
 

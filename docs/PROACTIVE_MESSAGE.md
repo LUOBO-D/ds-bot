@@ -97,6 +97,36 @@ IMAGE_REPLY_MIN_INTERVAL=300
 - 只对 `PROACTIVE_MESSAGE_TARGET`（默认 owner）生效；不对好友群发。
 - 深夜（0:00–7:00）不发，即使用户在。
 
+## 说说配图（2026-10-21）
+
+发说说时**她自己决定**要不要配图（不是按概率强行配）：写说说那一次调用里，她同时决定 none / sticker / scene，并给出画面。
+
+| 项 | 默认 | 说明 |
+| --- | --- | --- |
+| QZONE_FEED_IMAGE_ENABLED | 1 | 总开关 |
+| QZONE_FEED_IMAGE_MAX | 1 | 单条最多几张 |
+
+- 图片统一压成 jpg（去动图、最长边 1280、quality 86），以 ase64:// 内联进 CQ 码，由侧车解析上传；配图失败只丢图，不影响文字发布。
+- 场景图走 ImageGen（智谱 CogView，只出场景/物件，不出人），约 10s；表情包则复用 stickerbook 的库。
+- 中间产物落在 data/outbox/feed_*.jpg。
+
+## 拍照优化（2026-10-22）
+
+- 参考图：从三视图设定稿里裁出**正面单人视图** ssets/personas/xiaojingyu-ref-front.png（程序里 _portrait_reference() 优先用它，整图缩放进 3:4 画布，不裁切）。
+- 自拍提示词重写：明确「一只手举手机自拍、镜头略高于视线、看镜头」，角色外观按设定逐项钉死（发带/鳍耳饰/围裙绣鲸鱼/背后蝴蝶结/鲸鱼尾巴自然垂着），要求日系动漫插画风（cel shading），并禁止写实风格、品牌 logo、多人物、多余手指。
+- 画质闸门：除亮度/对比度外，新增「蓝发占比 ≥3%」和「肤色占比 ≥1%」两项，不像她或没露脸的图直接不发。
+- 场景图（不带人）提示词补「像手机随手拍的一张日常照片，自然光，主体明确」。
+- 自拍默认仍走 wan2.7-image（¥0.2/张）；要更高清可把 IMAGEGEN_WAN_MODEL 换成 wan2.7-image-pro（¥0.5/张）。
+
+## 画一张（手绘小画，2026-10-24）
+
+她想画点什么（不是拍照，是想象出来的画面）时，回复末尾写 [[画: 画什么]]，会生成一张手绘小画补发。
+
+- 默认引擎：IMAGEGEN_PROVIDER 的免费档（智谱 cogview-3-flash），画风由 IMAGE_DRAW_STYLE 控制（sketch / watercolor / lat / pixel）。
+- 单独配额：IMAGE_DRAW_DAILY_MAX=5 张/天，冷却 IMAGE_DRAW_MIN_INTERVAL=180 秒/人；不占用聊天配图的 20 张。
+- 失败只丢图、不影响文字；控制台素材页能在出图列表里看到。
+- 手动预览：POST /api/draw {scene:一只打着伞的小鲸鱼}（不发 QQ）。
+
 ## 双引擎出图（2026-10-20）
 
 | 场景 | 引擎 | 单价 | 说明 |

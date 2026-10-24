@@ -1,0 +1,288 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>大肥鱼 · 控制台</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🐋</text></svg>">
+<link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+
+<!-- 解锁 -->
+<div id="gate" class="gate">
+  <div class="gate-card">
+    <div class="gate-whale">🐋</div>
+    <h1>大肥鱼控制台</h1>
+    <p class="gate-sub">她的聊天、记忆、情绪与开关，都在这里</p>
+    <label class="field">
+      <span>ADMIN_TOKEN</span>
+      <input id="token" type="password" autocomplete="off" spellcheck="false" placeholder="粘贴 .env 里的 ADMIN_TOKEN">
+    </label>
+    <button id="unlock" class="btn primary wide">进入控制台</button>
+    <div id="gate-msg" class="gate-msg"></div>
+    <p class="gate-hint">只保存在本机浏览器 localStorage，不会上传</p>
+  </div>
+</div>
+
+<!-- 主界面 -->
+<div id="app" class="app" hidden>
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="brand-mark">鲸</div>
+      <div class="brand-text"><b>大肥鱼</b><small>QQ Bridge Console</small></div>
+    </div>
+    <nav id="nav" class="nav">
+      <button class="nav-item active" data-view="dash"><i>◈</i><span>总览</span></button>
+      <button class="nav-item" data-view="chat"><i>✦</i><span>聊天</span></button>
+      <button class="nav-item" data-view="mind"><i>❋</i><span>心智</span></button>
+      <button class="nav-item" data-view="control"><i>◎</i><span>控制</span></button>
+      <button class="nav-item" data-view="diary"><i>✎</i><span>日记</span></button>
+      <button class="nav-item" data-view="media"><i>▦</i><span>素材</span></button>
+    </nav>
+    <div class="side-foot">
+      <div class="persona" id="persona-chip">
+        <span class="persona-avatar">鲸</span>
+        <span class="persona-name">读取中…</span>
+      </div>
+      <div class="side-actions">
+        <select id="persona-view" class="select sm" title="控制台按哪个角色卡看数据（只影响这个页面）"></select>
+        <button id="lock" class="btn ghost sm">锁定</button>
+      </div>
+    </div>
+  </aside>
+
+  <main class="main">
+    <header class="topbar">
+      <div class="conn" id="conn"><i class="led"></i><span>连接中…</span></div>
+      <div class="topmeta" id="topmeta"></div>
+      <button id="refresh" class="btn ghost sm">刷新</button>
+    </header>
+
+    <!-- 总览 -->
+    <section class="view active" id="view-dash">
+      <div class="grid stat-row">
+        <div class="card stat">
+          <div class="stat-label">QQ 账号</div>
+          <div class="stat-value" id="dash-account">—</div>
+          <div class="stat-sub" id="dash-account-sub">—</div>
+        </div>
+        <div class="card stat">
+          <div class="stat-label">累计消息</div>
+          <div class="stat-value" id="dash-msgs">—</div>
+          <div class="stat-sub" id="dash-msgs-sub">—</div>
+        </div>
+        <div class="card stat">
+          <div class="stat-label">自动回复</div>
+          <div class="stat-value" id="dash-auto">—</div>
+          <div class="stat-sub" id="dash-auto-sub">—</div>
+        </div>
+        <div class="card stat">
+          <div class="stat-label">大脑并发</div>
+          <div class="stat-value" id="dash-brain">—</div>
+          <div class="stat-sub" id="dash-brain-sub">—</div>
+        </div>
+      </div>
+
+      <div class="card presence-card" id="presence-card">
+        <div class="card-head"><h2>此刻</h2><span class="hint" id="presence-when">—</span></div>
+        <div class="presence-line">
+          <span class="chip" id="presence-place">—</span>
+          <span id="presence-doing">还没有状态</span>
+        </div>
+        <div class="presence-meta">
+          <span id="presence-energy"></span>
+          <div class="bar"><i id="presence-progress" style="width:0%"></i></div>
+        </div>
+        <div class="presence-interrupt" id="presence-interrupt"></div>
+      </div>
+
+      <div class="grid two">
+        <div class="card">
+          <div class="card-head"><h2>今天的心情</h2><span id="mood-label" class="chip">—</span></div>
+          <div class="mood-rows" id="mood-rows"></div>
+          <p class="mood-note" id="mood-note">—</p>
+        </div>
+        <div class="card">
+          <div class="card-head"><h2>性格刻度</h2><span class="hint">长期演化</span></div>
+          <div class="trait-rows" id="trait-rows"></div>
+          <p class="mood-note" id="trait-narrative">—</p>
+        </div>
+      </div>
+
+      <div class="grid two">
+        <div class="card">
+          <div class="card-head"><h2>她今天在做什么</h2><span class="hint" id="life-day"></span></div>
+          <ul class="life-list" id="life-list"></ul>
+        </div>
+        <div class="card">
+          <div class="card-head"><h2>最近的消息</h2><span class="hint">实时</span></div>
+          <div class="mini-feed" id="mini-feed"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 聊天 -->
+    <section class="view" id="view-chat">
+      <div class="chat-wrap">
+        <div class="chat-side card">
+          <div class="card-head"><h2>好友</h2><span class="hint" id="friends-count"></span></div>
+          <div class="friend-list" id="friend-list"></div>
+        </div>
+        <div class="chat-main card">
+          <div class="chat-head">
+            <div>
+              <h2 id="chat-name">选一个好友</h2>
+              <div class="hint" id="chat-sub">搜索历史、看她的回复、直接以她的身份说话</div>
+            </div>
+            <div class="chat-tools">
+              <input id="msg-filter" class="input sm" placeholder="过滤当前对话…">
+            </div>
+          </div>
+          <div class="thread" id="thread"><div class="empty">还没有选择聊天</div></div>
+          <div class="composer">
+            <textarea id="composer" rows="2" placeholder="以她的身份说点什么…（Enter 发送 / Shift+Enter 换行）"></textarea>
+            <button id="send" class="btn primary">发送</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 心智 -->
+    <section class="view" id="view-mind">
+      <div class="grid three">
+        <div class="card ring-card">
+          <div class="ring" id="ring-valence"><span>—</span></div>
+          <div class="ring-label">愉悦</div>
+        </div>
+        <div class="card ring-card">
+          <div class="ring" id="ring-arousal"><span>—</span></div>
+          <div class="ring-label">唤醒</div>
+        </div>
+        <div class="card ring-card">
+          <div class="ring" id="ring-energy"><span>—</span></div>
+          <div class="ring-label">精力</div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head"><h2>她心里的关系</h2><span class="hint">温度 / 张力 / 阶段（只读）</span></div>
+        <div class="rel-list" id="relation-list"></div>
+      </div>
+
+      <div class="grid two">
+        <div class="card">
+          <div class="card-head"><h2>今天和她聊过的</h2><span class="hint" id="memo-date"></span><select class="select sm" id="memo-friend" style="max-width:190px;margin-left:10px"></select></div>
+          <pre class="memo" id="memo">—</pre>
+        </div>
+        <div class="card">
+          <div class="card-head"><h2>情节记忆</h2><span class="hint">最近发生的事</span></div>
+          <div class="event-list" id="event-list"></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <h2>长期记忆</h2>
+          <input id="mem-filter" class="input sm" placeholder="搜关键词…">
+        </div>
+        <div class="mem-list" id="mem-list"></div>
+      </div>
+    </section>
+
+    <!-- 控制 -->
+    <section class="view" id="view-control">
+      <div class="grid two">
+        <div class="card">
+          <div class="card-head"><h2>她的主动行为</h2><span class="hint">改完立即生效</span></div>
+          <div class="toggle-list" id="toggle-list"></div>
+        </div>
+        <div class="card">
+          <div class="card-head"><h2>手动操作</h2><span class="hint">会真的发到 QQ</span></div>
+          <div class="btn-grid">
+            <button class="btn" data-act="poke">戳一下</button>
+            <button class="btn" data-act="signature">换个签名</button>
+            <button class="btn" data-act="feed-preview">说说预览</button>
+            <button class="btn" data-act="keeper">跑一次心跳</button>
+          </div>
+          <pre class="output" id="ctrl-output">点上面的按钮看结果</pre>
+        </div>
+      </div>
+      <div class="card" id="card-personas">
+        <div class="card-head"><h2>角色卡</h2><span class="hint">每个好友各自一张，切换只对他生效</span></div>
+        <div class="persona-grid" id="persona-grid"></div>
+        <div class="persona-assign">
+          <select class="select" id="persona-friend"></select>
+          <select class="select" id="persona-target"></select>
+          <button class="btn" id="persona-apply">应用</button>
+          <span class="hint" id="persona-assign-hint">不选好友＝改全局默认</span>
+        </div>
+        <div class="persona-current" id="persona-current"></div>
+      </div>
+      <div class="card" id="card-initiative">
+        <div class="card-head"><h2>主动 v2（灰度）</h2><span class="hint">意图池 + λ 节流，默认关闭</span></div>
+        <div class="kv-list" id="initiative-kv"></div>
+        <div class="initiative-row">
+          <button class="btn" id="initiative-dry">试一次（不发）</button>
+          <span class="hint">会真的调用一次模型，生成但不发送</span>
+        </div>
+        <div class="initiative-list" id="initiative-list"></div>
+      </div>
+      <div class="grid two">
+        <div class="card">
+          <div class="card-head"><h2>回复参数</h2></div>
+          <div class="kv-list" id="reply-kv"></div>
+        </div>
+        <div class="card">
+          <div class="card-head"><h2>运行状态</h2></div>
+          <div class="kv-list" id="runtime-kv"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 日记 -->
+    <section class="view" id="view-diary">
+      <div class="diary-layout">
+        <aside class="card diary-days">
+          <div class="card-head"><h2>她写过的日子</h2><span class="hint" id="diary-count"></span></div>
+          <div class="diary-day-list" id="diary-days"></div>
+        </aside>
+        <article class="card diary-paper">
+          <div class="card-head">
+            <h2 id="diary-title">她的日记</h2>
+            <span class="hint" id="diary-meta"></span>
+          </div>
+          <div class="diary-body" id="diary-body">
+            <div class="empty">还没有日记。到晚上 23:30 会自动写，也可以点下面的按钮立刻写一篇。</div>
+          </div>
+          <div class="diary-foot">
+            <button class="btn ghost sm" id="diary-prev">← 前一天</button>
+            <button class="btn primary sm" id="diary-write">让她现在写一篇</button>
+            <button class="btn ghost sm" id="diary-next">后一天 →</button>
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <!-- 素材 -->
+    <section class="view" id="view-media">
+      <div class="card">
+        <div class="card-head"><h2>表情包库</h2><span class="hint" id="sticker-count"></span></div>
+        <div class="gallery" id="sticker-gallery"></div>
+      </div>
+      <div class="card">
+        <div class="card-head"><h2>收到的图片 / 表情</h2><span class="hint" id="image-count"></span></div>
+        <div class="gallery" id="image-gallery"></div>
+      </div>
+      <div class="card">
+        <div class="card-head"><h2>她生成的图</h2><span class="hint" id="outbox-count"></span></div>
+        <div class="gallery" id="outbox-gallery"></div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<div id="toast" class="toast"></div>
+<script src="./app.js"></script>
+</body>
+</html>

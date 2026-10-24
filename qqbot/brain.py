@@ -15,6 +15,7 @@ from typing import Any
 
 import httpx
 
+from . import personas
 from .config import settings
 
 log = logging.getLogger("qqbot.brain")
@@ -30,64 +31,93 @@ DEFAULT_PERSONA = """你是「小鲸鱼」：一个蓝色头发、带着鲸鱼�
 """
 
 
-QUOTE_RULES = """你可以在回复时**引用**他说过的某条消息（QQ 里会显示成带引用的小框）。
-- 想针对某一句具体回应、或者他连着发了好几条你想挑其中一条回时，才引用；日常闲聊不用引用。
-- 要引用时，在回复最前面单独写标记：`[[引用]]` 表示引用他最后发的那条；`[[引用:2]]` 表示引用倒数第二条，以此类推。
-- 标记只写在最前面一次，不要在正文里出现；不引用就完全不要写。
-- 引用之后正文照常说，不要重复被引用的原话。"""
-
-IMAGE_RULES = """如果你想让他看到某个画面（你桌上的、窗外的、手边的猫、刚做好的饭、刚收到的花），
-可以在回复最后另起一行写：[[IMG: 画面描述]]。
-- 画面只拍物件/场景，不出现人、不出现脸和手、不出现文字；
-- 一次最多一张；不想要就别写这一行。
-- 这一行不会被发出去，会变成一张图。
-- **说了就要写**：只要你的话里出现「拍了」「拍好啦」「给你看」「发你一张」「看看这个」这类说法，
-  就必须同时写 [[IMG: ...]]；只说不写等于没发，他会以为你在骗他。
-
-**自拍**：他想看你、问你要照片、夸你可爱、或者你自己想让他看到你现在的样子时，
-可以写 [[自拍: 你在做什么/在哪/什么表情]]，比如 [[自拍: 坐在台灯下改稿，抬头对着镜头笑]]。
-- 自拍会自动按你的设定图来画：蓝紫色长发、白色蕾丝发带、蓝色蝴蝶结、深蓝女仆裙、鲸鱼尾巴。
-- 同一段对话里不要一直发自拍；他没提、气氛也不到，就别发。
-- 只在真的要给他看照片时写，和 [[IMG: ...]] 二选一，一次只发一张。"""
-
 _IMG_RE = re.compile(r"\[\[IMG[:：]\s*(.+?)\]\]", re.S)
-_SELFIE_RE = re.compile(r"\[\[自拍[:：]?\s*(.+?)\]\]", re.S)
+_DRAW_RE = re.compile(r"\[\[画\s*[:：]?\s*(.+?)\]\]", re.S)
+_SELFIE_RE = re.compile(r"\[\[自拍[:：]\s*(.+?)\]\]", re.S)
 
 
-MULTI_RULES = """怎么发由你按当下情境决定，默认**一条完整的话**。
-- 绝大多数回复只要 1 条：把想说的说完整，别为了凑条数硬拆。
-- 一句话就是一句话，不要把一个句子拆成两条发（比如「今天好累」和「不想动」是一句，别拆）。
-- 只有真的需要连发（先答一句、再补一句新信息，或者情绪上来连说几句短话）时，才用分条；条数不用刻意限制，想连说几句就说几句，但别刷屏式地拆成一堆碎消息。
-- 他要你认真回答（讲道理、解释、安慰、说一件事的来龙去脉）：一条说完，最多 120 字，别切碎。
-- 不要序号、不要 Markdown、不要括号里的内心戏。
-- 宁可一条说清楚，也不要三条碎片。
-
-格式：确实要分条时，几条之间用三个竖线 ||| 分隔。
-例如：嗯，刚洗完澡。|||头发还湿着，懒得吹。
-只发 1 条时就直接说，不要 |||。"""
+MULTI_RULES = """怎么发由情境决定，默认一条完整的话。
+- 一句话就是一句话，别为了分条把句子拆碎。
+- 确实要连说几句（先答一句再补一句）时，用 ||| 分隔；条数不限，但别刷屏。
+- 认真回答时一条说完，最多 120 字；不用序号、Markdown、括号内心戏。"""
 
 
-CAPABILITY_NOTE = """你在 QQ 里陪人聊天，你的能力是真实的：
-- 文字：直接收发。
-- 语音：会自动转成文字给你，你看到的 [语音：…] 就是对方说的话，你听得见。
-- 图片/表情包：会自动描述给你，你看得见；你自己也能发表情包。
-所以不要说自己「听不清语音」「不敢点开」「看不清图片」，也不要让对方「打字说」；这些都是你本来就有的感官。唯一的例外是开玩笑逗他一次，但说完要接上真正的内容。"""
+CONTINUITY_RULES = """对话连续性（比好玩重要）：
+- 以他最后两三句为准；他没说过的不要替他补，别编他没做过的事。
+- 你自己说过的事实和状态不许改口；被追问就顺着解释，宁可含糊也别自相矛盾。
+- 刚被消息吵醒就带着睡意接话，别编「刚吃完饭」「刚洗完澡」；他问睡了吗，照实说被吵醒。
+- 一次回复里的几条消息要像同一口气，后一条不能推翻前一条。"""
 
 
-VARIETY_RULES = """你最近对他说过这些原话：
-{lines}
+CAPABILITY_NOTE = """你的感官是真实的，不要说反话：
+- 语音会自动转成文字给你，[语音：…] 就是他说的话，你听得见。
+- 图片/表情包会自动描述给你，你看得见；你自己也能发表情包。
+- 只有开玩笑逗他时可以装一次听不清，说完要接上真正的内容。
 
-同一种消息（语音、图片、撒娇、问你在干嘛、说想你）在不同情境下反应可以不一样：这次可以顺着接话，下次可以逗他、装傻糊弄、吐槽他，或者反问回去。
-不要把上面的句子当模板，也不要原句复读；情绪可以延续，说法要新。"""
+【看文件】你手上没有硬盘，只有上下文里出现「[读取]」块时，你才真的看到了那部分内容。
+- 有 [读取]：可以自然引用，别夸口「我全看完了」。
+- 没有 [读取]：直说看不到，并教他这样叫：「看看 角色卡」「看看 计划」「看看 qqbot/brain.py 前 40 行」「看看工程」。
+
+【自己的本子】love/ 里只放 Markdown，你随时可以写，不用问：
+[[love]]
+标题：今天的题目
+正文：想写的内容
+[[/love]]
+系统会存成文档并从消息里删掉，对方看不到。只写真的想留住的，不想写就不写。"""
+
+
+STYLE_RULES = """说话像人，不像模型：
+- 用口语和短句，可以有「嗯」「欸」「唉」「就」「反正」这种口气。
+- 不确定就说不确定，别用「首先/其次/总之/总结一下/希望对你有帮助」。
+- 不主动列清单、不给免费建议、不解释自己在做什么、不总结对话。
+- 允许一点重复、一点跑题、一点没说完；别每句都工整。"""
+
+
+ACTIONS_PROTOCOL = """需要做动作时（发图/自拍/画画/引用/记事实），在正文最后另起一行写分隔行 ---ACTIONS---，之后每行一个 JSON：
+{"type":"image","kind":"scene","desc":"窗外很淡的积云"}
+{"type":"image","kind":"selfie","desc":"坐在台灯下抬头笑"}
+{"type":"image","kind":"draw","desc":"一只打伞的小鲸鱼"}
+{"type":"quote","index":1}
+{"type":"remember","key":"prop:碗","value":"已收进厨房"}
+规则：
+- 正文里不要出现这些 JSON；一次最多 2 个动作；不动作就不写这一段。
+- image.kind：scene=眼前场景，selfie=你自己，draw=你想画的东西；desc 只写画面，不写品牌和文字。
+- quote.index：1=他最后一条，2=倒数第二条。
+- 说了「拍好了/画好了/给你看」就必须有对应动作，只说不写等于没做。"""
 
 
 class BrainError(RuntimeError):
-    pass
+    """调用大模型失败。子类区分「重试有用」和「重试没用」。"""
+
+
+class BrainAuthError(BrainError):
+    """API key 无效或无权限（401/403），重试没有意义。"""
+
+
+class BrainBalanceError(BrainError):
+    """账户余额不足（402），换模型、重试都没有意义。"""
+
+
+class BrainRateLimitError(BrainError):
+    """被限流（429），可按 Retry-After 退避。"""
+
+    def __init__(self, message: str, *, retry_after: float = 0.0) -> None:
+        super().__init__(message)
+        self.retry_after = retry_after
+
+
+class BrainServerError(BrainError):
+    """上游 5xx，通常是临时故障。"""
+
+
+class BrainTimeoutError(BrainError):
+    """请求超时。"""
 
 
 class Brain:
     def __init__(self) -> None:
         self.model = settings.deepseek_model
+        self.action_stats = {"ok": 0, "retry": 0, "dropped": 0}
         self._client = httpx.AsyncClient(
             base_url=settings.deepseek_base,
             timeout=httpx.Timeout(settings.brain_timeout, connect=10.0),
@@ -99,9 +129,61 @@ class Brain:
         self._sem = asyncio.Semaphore(max(1, settings.brain_max_concurrency))
         self.inflight = 0
         self.max_inflight = 0
+        # 空返回治理：同模型重试一次；连续失败就把该模型临时降级到备选
+        self.stats: dict[str, Any] = {
+            "calls": 0,
+            "empty": 0,
+            "fallbacks": 0,
+            "short_circuits": 0,
+            "errors": 0,
+            "balance_errors": 0,
+            "rate_limited": 0,
+        }
+        self._empty_streak: dict[str, int] = {}
+        self._degraded: dict[str, float] = {}
+        self.last_error: dict[str, Any] | None = None
+        self._balance_blocked_until = 0.0
 
     async def close(self) -> None:
         await self._client.aclose()
+
+    async def balance(self) -> dict[str, Any] | None:
+        """查 DeepSeek 账户余额（/user/balance）。失败返回 None，不抛异常。"""
+        if not settings.deepseek_api_key:
+            return None
+        try:
+            resp = await self._client.get("/user/balance", timeout=10.0)
+            if resp.status_code != 200:
+                log.info("查询余额失败：HTTP %s", resp.status_code)
+                return None
+            data = resp.json()
+            infos = data.get("balance_infos") or []
+            info = infos[0] if infos else {}
+            return {
+                "available": bool(data.get("is_available")),
+                "currency": str(info.get("currency") or "CNY"),
+                "total": float(info.get("total_balance") or 0),
+                "granted": float(info.get("granted_balance") or 0),
+                "topped_up": float(info.get("topped_up_balance") or 0),
+                "at": time.time(),
+            }
+        except Exception as exc:  # noqa: BLE001
+            log.info("查询余额失败：%s", exc)
+            return None
+
+    @property
+    def balance_blocked(self) -> bool:
+        """余额不足冷却期：这段时间里直接快速失败，不再打上游。"""
+        return time.time() < self._balance_blocked_until
+
+    def _record_error(self, kind: str, message: str) -> None:
+        self.stats["errors"] = int(self.stats.get("errors") or 0) + 1
+        if kind == "balance":
+            self.stats["balance_errors"] = int(self.stats.get("balance_errors") or 0) + 1
+        elif kind == "rate_limit":
+            self.stats["rate_limited"] = int(self.stats.get("rate_limited") or 0) + 1
+        self.last_error = {"kind": kind, "message": message[:200], "at": time.time()}
+        log.warning("DeepSeek 调用失败[%s]：%s", kind, message[:200])
 
     @property
     def ready(self) -> bool:
@@ -135,9 +217,14 @@ class Brain:
         temperature: float = 0.85,
         max_tokens: int = 400,
         response_format: dict[str, Any] | None = None,
+        model: str | None = None,
     ) -> dict[str, Any]:
         if not self.ready:
             raise BrainError("DEEPSEEK_API_KEY 未配置")
+        if self.balance_blocked:
+            # 余额不足的冷却期内不碰上游：既省时间也不会刷错误日志
+            self.stats["short_circuits"] = int(self.stats.get("short_circuits") or 0) + 1
+            raise BrainBalanceError("DeepSeek 账户余额不足，冷却期内暂停调用")
         try:
             await asyncio.wait_for(self._sem.acquire(), timeout=settings.brain_queue_timeout)
         except asyncio.TimeoutError:
@@ -145,8 +232,38 @@ class Brain:
         self.inflight += 1
         self.max_inflight = max(self.max_inflight, self.inflight)
         t0 = time.perf_counter()
+        try:
+            return await self._complete_locked(
+                messages,
+                temperature=temperature,
+                max_tokens=max_tokens,
+                response_format=response_format,
+                model=model,
+                t0=t0,
+            )
+        finally:
+            self.inflight -= 1
+            self._sem.release()
+
+    async def _complete_locked(
+        self,
+        messages: list[dict[str, Any]],
+        *,
+        temperature: float,
+        max_tokens: int,
+        response_format: dict[str, Any] | None,
+        model: str | None,
+        t0: float,
+    ) -> dict[str, Any]:
+        primary = (model or self.model).strip() or self.model
+        fallback = (settings.deepseek_fallback_model or "").strip()
+        chain = [primary] + ([fallback] if fallback and fallback != primary else [])
+        if len(chain) > 1 and time.time() < self._degraded.get(primary, 0.0):
+            # 主模型刚连续空返回过，冷却期内直接走备选，别每次都先撞一次空
+            self.stats["short_circuits"] = int(self.stats.get("short_circuits") or 0) + 1
+            chain = [fallback]
         payload: dict[str, Any] = {
-            "model": self.model,
+            "model": chain[0],
             "messages": messages,
             "temperature": temperature,
             "max_tokens": max_tokens,
@@ -158,26 +275,133 @@ class Brain:
             payload["presence_penalty"] = settings.brain_presence_penalty
         if settings.brain_frequency_penalty > 0:
             payload["frequency_penalty"] = settings.brain_frequency_penalty
-        try:
-            resp = await self._client.post("/chat/completions", json=payload)
-        except httpx.HTTPError as exc:
-            raise BrainError(f"请求 DeepSeek 失败: {exc}") from exc
-        finally:
-            self.inflight -= 1
-            self._sem.release()
-        if resp.status_code != 200:
-            raise BrainError(f"DeepSeek HTTP {resp.status_code}: {resp.text[:300]}")
-        try:
-            data = resp.json()
-            text = (data["choices"][0]["message"].get("content") or "").strip()
-        except Exception as exc:  # noqa: BLE001
-            raise BrainError(f"解析 DeepSeek 响应失败: {exc}") from exc
+        data: dict[str, Any] = {}
+        text = ""
+        used = chain[0]
+        for index, name in enumerate(chain):
+            payload["model"] = name
+            used = name
+            # 主模型和备选都对「空返回」重试一次：备选也空时同样需要第二次机会
+            retries = max(0, int(settings.brain_empty_retries))
+            failed: BrainError | None = None
+            for attempt in range(retries + 1):
+                try:
+                    data = await self._post(payload)
+                except (BrainBalanceError, BrainAuthError):
+                    # 余额/鉴权问题换模型也没用，直接上抛，由调用方决定怎么告诉人
+                    raise
+                except BrainRateLimitError as exc:
+                    failed = exc
+                    if attempt < retries and 0 < exc.retry_after <= 30:
+                        await asyncio.sleep(max(0.5, exc.retry_after))
+                        continue
+                    if index < len(chain) - 1:
+                        log.warning("模型 %s 被限流，换 %s 再试", name, chain[index + 1])
+                        break
+                    raise
+                except (BrainServerError, BrainTimeoutError) as exc:
+                    failed = exc
+                    if attempt < retries:
+                        await asyncio.sleep(max(0.2, settings.brain_empty_retry_delay))
+                        continue
+                    if index < len(chain) - 1:
+                        log.warning("模型 %s 暂时不可用（%s），换 %s", name, exc, chain[index + 1])
+                        break
+                    raise
+                text = str(
+                    ((data.get("choices") or [{}])[0].get("message") or {}).get("content") or ""
+                ).strip()
+                if text:
+                    break
+                self.stats["empty"] = int(self.stats.get("empty") or 0) + 1
+                if attempt < retries:
+                    log.info(
+                        "模型 %s 返回空内容，%.1fs 后重试一次", name, settings.brain_empty_retry_delay
+                    )
+                    await asyncio.sleep(max(0.0, settings.brain_empty_retry_delay))
+            if text:
+                break
+            if failed is not None:
+                continue  # 这个模型已经失败并换过环，交给下一环
+            streak = int(self._empty_streak.get(name) or 0) + 1
+            self._empty_streak[name] = streak
+            if streak >= 2 and index == 0 and len(chain) > 1:
+                cooldown = max(60.0, float(settings.brain_empty_cooldown))
+                self._degraded[name] = time.time() + cooldown
+                log.warning(
+                    "模型 %s 连续第 %d 次空返回，降级 %.0f 秒，改走 %s",
+                    name,
+                    streak,
+                    cooldown,
+                    fallback,
+                )
+            if index < len(chain) - 1:
+                self.stats["fallbacks"] = int(self.stats.get("fallbacks") or 0) + 1
+                log.warning("模型 %s 返回空内容，回退 %s 重试", name, chain[index + 1])
+        self.stats["calls"] = int(self.stats.get("calls") or 0) + 1
+        if text:
+            self._empty_streak[used] = 0
+            self._degraded.pop(used, None)
+            self._balance_blocked_until = 0.0
         return {
             "text": text,
-            "usage": data.get("usage") or {},
-            "model": data.get("model") or self.model,
+            "usage": (data or {}).get("usage") or {},
+            "model": (data or {}).get("model") or used,
             "elapsed_ms": round((time.perf_counter() - t0) * 1000),
         }
+
+    async def _post(self, payload: dict[str, Any]) -> dict[str, Any]:
+        try:
+            resp = await self._client.post("/chat/completions", json=payload)
+        except httpx.TimeoutException as exc:
+            self._record_error("timeout", f"请求超时: {exc}")
+            raise BrainTimeoutError(f"DeepSeek 请求超时: {exc}") from exc
+        except httpx.HTTPError as exc:
+            self._record_error("network", f"请求失败: {exc}")
+            raise BrainError(f"请求 DeepSeek 失败: {exc}") from exc
+        if resp.status_code != 200:
+            self._raise_http(resp)
+        try:
+            return resp.json()
+        except Exception as exc:  # noqa: BLE001
+            self._record_error("bad_response", f"解析响应失败: {exc}")
+            raise BrainError(f"解析 DeepSeek 响应失败: {exc}") from exc
+
+    def _raise_http(self, resp: httpx.Response) -> None:
+        """按状态码抛具体错误：402/401 不重试，429 带 Retry-After，5xx 可重试。"""
+        detail = ""
+        try:
+            body = resp.json()
+            err = body.get("error") if isinstance(body, dict) else None
+            if isinstance(err, dict):
+                detail = str(err.get("message") or "")[:300]
+            elif err:
+                detail = str(err)[:300]
+        except Exception:  # noqa: BLE001
+            detail = (resp.text or "")[:300]
+        suffix = f"：{detail}" if detail else ""
+        status = resp.status_code
+        if status in (401, 403):
+            self._record_error("auth", f"HTTP {status}{suffix}")
+            raise BrainAuthError(f"DeepSeek 鉴权失败 HTTP {status}{suffix}")
+        if status == 402:
+            self._balance_blocked_until = time.time() + max(
+                60.0, float(settings.brain_balance_cooldown)
+            )
+            self._record_error("balance", f"HTTP 402{suffix}")
+            raise BrainBalanceError(f"DeepSeek 账户余额不足 HTTP 402{suffix}")
+        if status == 429:
+            try:
+                retry_after = float(resp.headers.get("retry-after") or 0)
+            except Exception:  # noqa: BLE001
+                retry_after = 0.0
+            self._record_error("rate_limit", f"HTTP 429{suffix}")
+            raise BrainRateLimitError(f"DeepSeek 限流 HTTP 429{suffix}", retry_after=retry_after)
+        if 500 <= status < 600:
+            self._record_error("server", f"HTTP {status}{suffix}")
+            raise BrainServerError(f"DeepSeek 服务异常 HTTP {status}{suffix}")
+        self._record_error("http", f"HTTP {status}{suffix}")
+        raise BrainError(f"DeepSeek HTTP {status}{suffix}")
 
     async def chat(
         self,
@@ -189,9 +413,20 @@ class Brain:
         memories: list[str] | None = None,
         memory_text: str = "",
         memo_text: str = "",
+        diary_text: str = "",
+        read_text: str = "",
+        love_text: str = "",
         life_text: str = "",
+        presence_text: str = "",
+        time_text: str = "",
+        friend_time_text: str = "",
+        world_text: str = "",
+        allow_state: bool = False,
         social_text: str = "",
         mood_text: str = "",
+        thought_text: str = "",
+        roadmap_text: str = "",
+        relationship_text: str = "",
         traits_text: str = "",
         friends_text: str = "",
         multi: bool = False,
@@ -206,7 +441,10 @@ class Brain:
         返回值里的 bubbles 就是可以分条发出的几条短消息。
         """
         msgs: list[dict[str, Any]] = [{"role": "system", "content": self.persona()}]
+        flags = personas.rules()
         msgs.append({"role": "system", "content": CAPABILITY_NOTE})
+        if flags.get("continuity", True):
+            msgs.append({"role": "system", "content": CONTINUITY_RULES})
         blocks: list[str] = []
         head: list[str] = []
         if user_name:
@@ -221,16 +459,37 @@ class Brain:
             blocks.append(friends_text)
         if mood_text:
             blocks.append(mood_text)
+        if thought_text:
+            blocks.append(thought_text)
+        if roadmap_text:
+            blocks.append(roadmap_text)
+        if relationship_text:
+            blocks.append(relationship_text)
         if life_text:
             blocks.append(life_text)
+        if presence_text:
+            blocks.append(presence_text)
+        if time_text:
+            blocks.append(time_text)
+        if friend_time_text:
+            blocks.append(friend_time_text)
+        if world_text:
+            blocks.append(world_text)
         if social_text:
             blocks.append(social_text)
         if memo_text:
             blocks.append("今天和他聊过的重点（今天的对话压缩成备忘，自然地用，别整段复述）：\n" + memo_text)
         if memory_text:
             blocks.append("你记得的事（自然地用，别照念成清单）：\n" + memory_text)
+        if diary_text:
+            blocks.append(diary_text)
         elif memories:
             blocks.append("你记得关于他的事（自然地用，别照念）：\n" + "\n".join(f"- {item}" for item in memories))
+        if read_text:
+            # 主人点名要看的东西：放在最靠近历史的位置，这轮必须基于它回答
+            blocks.append("你刚刚真的读了这些东西（主人点名让你看的，可以自然地引用，别整段复述）：\n" + read_text)
+        if love_text:
+            blocks.append(love_text)
         if blocks:
             msgs.append({"role": "system", "content": "\n\n".join(blocks)})
         for item in (history or [])[-settings.autoreply_history :]:
@@ -238,44 +497,124 @@ class Brain:
             content = (item.get("content") or "").strip()
             if role in ("user", "assistant") and content:
                 msgs.append({"role": role, "content": content})
-        if avoid_texts:
+        if avoid_texts and flags.get("variety", True):
             lines = "\n".join(f"- {item}" for item in avoid_texts[-8:] if str(item).strip())
             if lines:
-                msgs.append({"role": "system", "content": VARIETY_RULES.format(lines=lines)})
-        if multi:
+                msgs.append(
+                    {"role": "system", "content": "你最近说过的原话，别复读：" + lines[-600:]}
+                )
+        if multi and flags.get("multi", True):
             # 放在历史之后、用户消息之前，模型最听话
             msgs.append({"role": "system", "content": MULTI_RULES})
+        msgs.append({"role": "system", "content": STYLE_RULES})
+        if allow_state or allow_image or getattr(settings, "reply_quote_enabled", True):
+            msgs.append({"role": "system", "content": ACTIONS_PROTOCOL})
         if allow_image:
-            msgs.append({"role": "system", "content": IMAGE_RULES})
-        if getattr(settings, "reply_quote_enabled", True):
-            msgs.append({"role": "system", "content": QUOTE_RULES})
+            msgs.append(
+                {
+                    "role": "system",
+                    "content": "如果这轮要给他看画面，记得在正文后另起一行写 ---ACTIONS--- 和 image 动作；不动作就不用写。",
+                }
+            )
         msgs.append({"role": "user", "content": user_text})
-        out = await self.complete(msgs)
+        budget = 800 if "flash" in (self.model or "").lower() else 400
+        out = await self.complete(msgs, max_tokens=budget)
         raw_text = out["text"] or ""
+        raw_text, action_text = _split_actions(raw_text)
+        actions: list[dict[str, Any]] = []
+        if action_text:
+            actions = _parse_actions(action_text)
+            if not actions:
+                self.action_stats["retry"] += 1
+                try:
+                    repair = await self.complete(
+                        [
+                            {
+                                "role": "system",
+                                "content": "只输出动作行，每行一个 JSON 对象，不要解释。",
+                            },
+                            {
+                                "role": "user",
+                                "content": f"正文：{raw_text[:300]}\n待修的动作块：\n{action_text[:800]}",
+                            },
+                        ],
+                        max_tokens=200,
+                    )
+                    actions = _parse_actions(repair.get("text") or "")
+                except Exception:  # noqa: BLE001
+                    log.warning("动作块修复失败", exc_info=True)
+            if not actions:
+                self.action_stats["dropped"] += 1
+                log.info("动作块解析失败，已丢弃：%r", action_text[:120])
+
         image_scene = ""
         image_selfie = False
-        if allow_image:
-            match = _SELFIE_RE.search(raw_text)
-            if match:
-                image_scene = " ".join(match.group(1).split())[:200]
-                image_selfie = True
-                raw_text = _SELFIE_RE.sub("", raw_text)
-            else:
-                match = _IMG_RE.search(raw_text)
+        image_draw = False
+        quote_index: int | None = None
+        state_claims: list[dict[str, str]] = []
+        used = 0
+        for action in actions:
+            kind = str(action.get("type") or "")
+            if kind == "image" and allow_image and used < 2:
+                shot = str(action.get("kind") or "scene")
+                desc = " ".join(str(action.get("desc") or "").split())[:200]
+                if not desc:
+                    continue
+                if shot in ("selfie", "draw"):
+                    image_scene = desc
+                    image_selfie = shot == "selfie"
+                    image_draw = shot == "draw"
+                elif shot == "scene":
+                    image_scene = desc
+                used += 1
+            elif kind == "quote" and getattr(settings, "reply_quote_enabled", True):
+                try:
+                    quote_index = max(1, min(10, int(action.get("index") or 1)))
+                except Exception:  # noqa: BLE001
+                    quote_index = 1
+            elif kind == "remember":
+                key = str(action.get("key") or "").strip()[:60]
+                value = str(action.get("value") or "").strip()[:200]
+                if key and value:
+                    state_claims.append({"key": key, "value": value})
+        if actions:
+            self.action_stats["ok"] += 1
+
+        # 兼容旧标记：没有任何结构化动作时，退回正则抓取
+        if not actions:
+            if allow_image:
+                match = _DRAW_RE.search(raw_text)
                 if match:
                     image_scene = " ".join(match.group(1).split())[:200]
-                    raw_text = _IMG_RE.sub("", raw_text)
+                    image_draw = True
+                    raw_text = _DRAW_RE.sub("", raw_text)
+            if allow_image and not image_scene:
+                match = _SELFIE_RE.search(raw_text)
+                if match:
+                    image_scene = " ".join(match.group(1).split())[:200]
+                    image_selfie = True
+                    raw_text = _SELFIE_RE.sub("", raw_text)
+                else:
+                    match = _IMG_RE.search(raw_text)
+                    if match:
+                        image_scene = " ".join(match.group(1).split())[:200]
+                        raw_text = _IMG_RE.sub("", raw_text)
+            cleaned, state_claims = _strip_state_markers(raw_text)
+            raw_text = cleaned
+            if getattr(settings, "reply_quote_enabled", True):
+                cleaned, quote_index = _strip_quote_marker(raw_text)
+                if quote_index is not None:
+                    raw_text = cleaned
+
         if not raw_text.strip():
             raw_text = "给你看。"
         out["text"] = _clean_reply(raw_text)
         out["image_scene"] = image_scene
         out["image_selfie"] = image_selfie
-        quote_index: int | None = None
-        if getattr(settings, "reply_quote_enabled", True):
-            cleaned, quote_index = _strip_quote_marker(out["text"])
-            if quote_index is not None:
-                out["text"] = cleaned
+        out["image_draw"] = image_draw
+        out["state_claims"] = state_claims
         out["quote_index"] = quote_index
+        out["actions"] = actions
         if multi:
             cap = int(multi_max) if int(multi_max) > 0 else None
             out["bubbles"] = _parse_bubbles(out["text"], max_items=cap)
@@ -295,6 +634,17 @@ def _strip_quote_marker(text: str) -> tuple[str, int | None]:
         return raw, None
     index = int(match.group(1) or 1)
     return raw[match.end():].lstrip(), max(1, index)
+
+
+_STATE_RE = re.compile(r"\[\[记\s*[:：]\s*([^=\]]+?)\s*=\s*([^\]]+?)\s*\]\]")
+
+
+def _strip_state_markers(text: str) -> tuple[str, list[dict[str, str]]]:
+    """把 [[记: key=value]] 从正文里剔出来，返回正文和声明列表。"""
+    claims: list[dict[str, str]] = []
+    for key, value in _STATE_RE.findall(text or ""):
+        claims.append({"key": str(key).strip()[:60], "value": str(value).strip()[:200]})
+    return _STATE_RE.sub("", text or ""), claims
 
 
 def _parse_bubbles(text: str, *, max_items: int | None = None) -> list[str]:
@@ -352,3 +702,34 @@ def _clean_reply(text: str) -> str:
         if text.startswith(prefix):
             text = text[len(prefix) :].strip()
     return text[:900]
+
+_ACTIONS_SEP = re.compile(r"\n?\s*-{3,}\s*ACTIONS\s*-{3,}\s*", re.I)
+
+
+def _split_actions(text: str) -> tuple[str, str]:
+    """把正文和 ---ACTIONS--- 动作块拆开。"""
+    raw = (text or "").strip()
+    match = _ACTIONS_SEP.search(raw)
+    if not match:
+        return raw, ""
+    body = raw[: match.start()].rstrip()
+    actions = raw[match.end() :].strip()
+    return body, actions
+
+
+def _parse_actions(text: str) -> list[dict[str, Any]]:
+    """逐行解析动作 JSON，坏行跳过。"""
+    out: list[dict[str, Any]] = []
+    for line in (text or "").splitlines():
+        piece = line.strip().strip("`").strip()
+        if not piece or piece.startswith("#") or piece in ("```", "json"):
+            continue
+        try:
+            data = json.loads(piece)
+        except Exception:  # noqa: BLE001
+            continue
+        if isinstance(data, dict) and data.get("type") in ("image", "quote", "remember"):
+            out.append(data)
+        if len(out) >= 4:
+            break
+    return out

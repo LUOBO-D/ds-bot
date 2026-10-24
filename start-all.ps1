@@ -2,7 +2,7 @@
 #
 # 用法：
 #   .\start-all.ps1                        # 全部启动（已在跑的自动跳过）
-#   .\start-all.ps1 -Account 3945832544    # 指定要登录的 QQ
+#   .\start-all.ps1 -Account 10001    # 指定要登录的 QQ
 #   .\start-all.ps1 -CheckOnly             # 只看端口状态，不启动
 #   .\start-all.ps1 -SkipNapCat -SkipSidecar
 #

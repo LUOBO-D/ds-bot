@@ -27,11 +27,24 @@ STYLE_PROMPTS = {
 }
 
 SELFIE_CHARACTER = (
-    "a cute chibi anime girl, long deep blue-purple hair with a faint aqua gradient at the tips, straight bangs, "
-    "white lace headdress with a small blue bow on each side, whale-fin shaped hair ornaments, "
-    "big round blue-purple eyes, small stature, dark blue maid-style dress with white lace collar "
-    "and a white lace apron embroidered with a tiny whale, white socks and shoes, "
-    "a blue whale tail behind her"
+    "她是一个蓝发少女：深蓝色微卷长发、发梢是浅蓝渐变、齐刘海，"
+    "白色蕾丝发带，两侧各有一个鲸鱼鳍形状的耳饰和一个小蓝缎带，"
+    "蓝色大眼睛，深蓝女仆长裙配白色蕾丝围裙（围裙上绣着一只小鲸鱼），"
+    "白色蕾丝袖口，背后一个大白蝴蝶结，鲸鱼尾巴自然垂在身后"
+)
+
+DRAW_STYLES = {
+    "sketch": "铅笔速写手绘风，细线稿加淡淡排线，纸面质感",
+    "watercolor": "水彩手绘风，淡彩晕染，边缘自然，纸纹清晰",
+    "flat": "扁平插画风，干净色块，简单线条",
+    "pixel": "像素画风，小尺寸块面，复古游戏感",
+}
+
+DRAW_PROMPT = (
+    "手绘小画：{scene}。\n"
+    "画风：{style}。\n"
+    "画面干净，主体明确，构图简单；不要照片写实，不要文字、水印、logo、签名，"
+    "不要边框，不要多个人物。"
 )
 
 NEGATIVE = (
@@ -90,9 +103,15 @@ class ImageGen:
     def wan_prompt_for(self, scene: str) -> str:
         scene = " ".join(str(scene or "").split())[:300]
         return (
-            "只参考这张图里角色的长相、发型、发带、蝴蝶结、女仆裙和鲸鱼尾巴，不要照搬背景和姿势。"
-            f"画面：她{scene}。半身自拍视角，竖构图，Q 版动漫插画风，暖色灯光，看镜头，"
-            "背景自然有生活感，不要文字、不要水印。"
+            "只参考这张图里角色的长相和服装，保持一致，不要照搬参考图的姿势和背景。"
+            f"{SELFIE_CHARACTER}。\n"
+            f"画面：{scene}。\n"
+            "半身自拍：她一只手举着手机对着自己，镜头略高于视线，眼神看向镜头，表情自然放松，"
+            "像随手拍的一张，室内柔光，画面明亮，全脸完整，五官清楚，发丝和蕾丝细节清楚。\n"
+            "日系动漫插画风，cel shading 上色，干净线条，不要写实照片风格。"
+            "鲸鱼尾巴自然垂在身后，不要画成椅子或靠垫。"
+            "手机只露出边缘和她自己的手指，不要出现任何品牌 logo 或商标，"
+            "不要文字、水印、logo，不要多个人物、多余的手指。"
         )
 
     def prompt_for(self, scene: str, *, mood: str = "", selfie: bool = False) -> str:
@@ -101,22 +120,42 @@ class ImageGen:
         if selfie:
             bits = [SELFIE_CHARACTER + ", selfie camera angle, looking at the camera", scene, style]
         else:
-            bits = [scene, style]
+            bits = [scene, "像用手机随手拍的一张日常照片，自然光，画面干净，主体明确", style]
         if mood:
             bits.insert(1, f"mood: {mood}")
         bits.append(NEGATIVE)
         return ", ".join(part for part in bits if part)
 
+    def draw_prompt_for(self, scene: str) -> str:
+        style = DRAW_STYLES.get(
+            str(getattr(settings, "image_draw_style", "sketch")), DRAW_STYLES["sketch"]
+        )
+        scene = " ".join(str(scene or "").split())[:300]
+        return DRAW_PROMPT.format(scene=scene, style=style)
+
     async def generate(
-        self, scene: str, *, mood: str = "", reuse: bool = True, selfie: bool = False
+        self,
+        scene: str,
+        *,
+        mood: str = "",
+        reuse: bool = True,
+        selfie: bool = False,
+        draw: bool = False,
     ) -> dict[str, Any] | None:
         if not self.enabled:
             return None
         if selfie and not getattr(settings, "image_selfie_enabled", True):
             return None
-        prompt = self.prompt_for(scene, mood=mood, selfie=selfie)
-        use_wan = bool(selfie and self.selfie_ready)
-        tag = "wan" if use_wan else self.provider
+        if draw and not getattr(settings, "image_draw_enabled", True):
+            return None
+        if draw:
+            prompt = self.draw_prompt_for(scene)
+            tag = f"draw-{getattr(settings, 'image_draw_style', 'sketch')}"
+            use_wan = False
+        else:
+            prompt = self.prompt_for(scene, mood=mood, selfie=selfie)
+            use_wan = bool(selfie and self.selfie_ready)
+            tag = "wan" if use_wan else self.provider
         digest = hashlib.md5((prompt + "|" + tag).encode("utf-8")).hexdigest()[:16]
         path = self.dir / f"gen_{digest}.jpg"
         self.stats["requests"] += 1
@@ -125,8 +164,18 @@ class ImageGen:
             return {"path": str(path), "prompt": prompt, "cached": True}
         raw = None
         if use_wan:
-            raw = await self._fetch_wan(self.wan_prompt_for(scene))
-        if not raw:
+            # 自拍必须用参考图引擎；失败不回落 CogView（会画成另一个人），重试一次后放弃
+            for attempt in range(2):
+                raw = await self._fetch_wan(self.wan_prompt_for(scene))
+                if raw:
+                    break
+                log.warning("自拍生成失败（百炼未返回），第 %s 次", attempt + 1)
+                await asyncio.sleep(1.5)
+            if not raw:
+                self.stats["failed"] += 1
+                self.stats["selfie_failed"] = int(self.stats.get("selfie_failed") or 0) + 1
+                return None
+        else:
             raw = await self._fetch(prompt)
         if not raw:
             self.stats["failed"] += 1
@@ -136,6 +185,22 @@ class ImageGen:
             tmp.write_bytes(raw)
             if use_wan:
                 self._save_plain(tmp, path)
+                if not self._quality_ok(path):
+                    self.stats["low_quality"] = int(self.stats.get("low_quality") or 0) + 1
+                    log.warning("自拍画质偏低，换更亮的光线重试一次")
+                    retry = await self._fetch_wan(
+                        self.wan_prompt_for(scene) + " 明亮柔和的白天光线，脸被均匀照亮。"
+                    )
+                    if retry:
+                        tmp.write_bytes(retry)
+                        self._save_plain(tmp, path)
+                    if not self._quality_ok(path):
+                        log.warning("自拍重试后仍然不合格，这次不发图")
+                        try:
+                            path.unlink()
+                        except Exception:  # noqa: BLE001
+                            pass
+                        return None
             else:
                 self._crop_watermark(tmp, path)
             self.stats["ok"] += 1
@@ -160,24 +225,88 @@ class ImageGen:
 
         Image.open(src).convert("RGB").save(dst, quality=90, optimize=True)
 
+    def _blue_hair_ratio(self, path: Path) -> float:
+        """蓝色像素占比（她的头发是标志性的深蓝/浅蓝）。"""
+        from PIL import Image
+
+        with Image.open(path) as im:
+            small = im.convert("RGB").resize((160, 160))
+            pixels = list(small.getdata())
+        hits = 0
+        for r, g, b in pixels:
+            if b > 70 and b >= r + 8 and b >= g + 4 and (b - min(r, g)) > 30:
+                hits += 1
+        return hits / max(1, len(pixels))
+
+    def _skin_ratio(self, path: Path) -> float:
+        """肤色占比（判断画面里有没有一张正常露出的脸）。"""
+        from PIL import Image
+
+        with Image.open(path) as im:
+            small = im.convert("RGB").resize((160, 160))
+            pixels = list(small.getdata())
+        hits = 0
+        for r, g, b in pixels:
+            if r > 120 and g > 80 and b > 60 and r > g > b and (r - b) > 15 and (r - g) < 90:
+                hits += 1
+        return hits / max(1, len(pixels))
+
+    def _quality_ok(
+        self,
+        path: Path,
+        *,
+        min_luma: float = 70.0,
+        min_std: float = 22.0,
+        min_blue: float = 0.03,
+        min_skin: float = 0.01,
+    ) -> bool:
+        """粗筛画质：太暗、太糊、没有蓝发或没有脸的自拍不要发出去。"""
+        from PIL import Image, ImageStat
+
+        try:
+            with Image.open(path) as im:
+                gray = im.convert("L")
+                gray.thumbnail((256, 256))
+                stat = ImageStat.Stat(gray)
+                mean = float(stat.mean[0])
+                std = float(stat.stddev[0])
+            if mean < min_luma or std < min_std:
+                log.warning("自拍画质检查没过：亮度 %.1f（<%.0f）对比度 %.1f（<%.0f）", mean, min_luma, std, min_std)
+                return False
+            blue = self._blue_hair_ratio(path)
+            skin = self._skin_ratio(path)
+            if blue < min_blue or skin < min_skin:
+                log.warning("自拍角色检查没过：蓝发占比 %.3f（<%.2f）肤色占比 %.3f（<%.2f）", blue, min_blue, skin, min_skin)
+                return False
+            return True
+        except Exception:  # noqa: BLE001
+            log.exception("画质检查失败，按通过处理")
+            return True
+
     def _portrait_reference(self, ref: Path) -> bytes:
-        """把横版设定图垫成 3:4 竖图再当参考，保证出图是竖构图。"""
+        """参考图统一处理：优先用裁好的单人正视图，整图缩放进 3:4 画布，不裁切。"""
         import io
 
         from PIL import Image
 
-        image = Image.open(ref).convert("RGB")
+        front = Path("assets/personas/xiaojingyu-ref-front.png")
+        image = Image.open(front if front.exists() else ref).convert("RGB")
         width, height = image.size
         target_h = int(width * 4 / 3)
-        if height >= target_h:
-            crop = image.crop((0, 0, width, target_h))
-        else:
-            corner = image.getpixel((1, 1))
-            canvas = Image.new("RGB", (width, target_h), corner)
+        if height > target_h:
+            scale = target_h / height
+            resized = image.resize((max(1, int(width * scale)), target_h), Image.LANCZOS)
+            bg = resized.getpixel((0, 0))
+            canvas = Image.new("RGB", resized.size, bg)
+            canvas.paste(resized, (0, 0))
+            image = canvas
+        elif height < target_h:
+            bg = image.getpixel((1, 1))
+            canvas = Image.new("RGB", (width, target_h), bg)
             canvas.paste(image, (0, (target_h - height) // 2))
-            crop = canvas
+            image = canvas
         buffer = io.BytesIO()
-        crop.save(buffer, format="PNG")
+        image.save(buffer, format="PNG")
         return buffer.getvalue()
 
     async def _fetch_wan(self, prompt: str) -> bytes | None:

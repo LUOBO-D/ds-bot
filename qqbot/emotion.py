@@ -37,7 +37,7 @@ DECAY_PER_TICK = 0.18
 
 def _kv_key() -> str:
     """情绪按角色隔离：mood:<slug>。"""
-    slug = personas.active() or "default"
+    slug = personas.current() or "default"
     return f"mood:{slug}"
 
 

@@ -70,9 +70,13 @@ class Settings:
     sticker_send_cooldown: int = field(default_factory=lambda: int(os.getenv("STICKER_SEND_COOLDOWN", "900")))
     assets_dir: Path = field(default_factory=lambda: ROOT / "assets")
     inbox_dir: Path = field(default_factory=lambda: ROOT / "data" / "inbox")
+    diary_dir: Path = field(default_factory=lambda: ROOT / "data" / "diary")
 
     # 多角色卡
     personas_dir: Path = field(default_factory=lambda: ROOT / "assets" / "personas")
+    friends_file: Path = field(
+        default_factory=lambda: Path(os.getenv("FRIENDS_FILE") or (ROOT / "assets" / "friends.json"))
+    )
     persona_default: str = field(default_factory=lambda: (os.getenv("PERSONA_DEFAULT") or "").strip())
 
     # 对话大脑（DeepSeek，OpenAI 兼容接口）
@@ -81,11 +85,31 @@ class Settings:
         default_factory=lambda: (os.getenv("DEEPSEEK_BASE") or "https://api.deepseek.com").rstrip("/")
     )
     deepseek_model: str = field(default_factory=lambda: (os.getenv("DEEPSEEK_MODEL") or "deepseek-flash").strip())
+    deepseek_fallback_model: str = field(
+        default_factory=lambda: (os.getenv("DEEPSEEK_FALLBACK_MODEL") or "deepseek-chat").strip()
+    )
+    background_model: str = field(
+        default_factory=lambda: (os.getenv("BACKGROUND_MODEL") or "deepseek-flash").strip()
+    )
     brain_timeout: float = field(default_factory=lambda: float(os.getenv("QB_BRAIN_TIMEOUT", "60")))
     brain_max_concurrency: int = field(default_factory=lambda: int(os.getenv("BRAIN_MAX_CONCURRENCY", "4")))
     brain_queue_timeout: float = field(default_factory=lambda: float(os.getenv("BRAIN_QUEUE_TIMEOUT", "30")))
     brain_presence_penalty: float = field(default_factory=lambda: float(os.getenv("BRAIN_PRESENCE_PENALTY", "0.4")))
     brain_frequency_penalty: float = field(default_factory=lambda: float(os.getenv("BRAIN_FREQUENCY_PENALTY", "0.3")))
+    # 模型空返回是常态（尤其推理档）：同模型先重试一次，连续失败就临时降级到备选模型
+    brain_empty_retries: int = field(default_factory=lambda: int(os.getenv("BRAIN_EMPTY_RETRIES", "1")))
+    brain_empty_retry_delay: float = field(default_factory=lambda: float(os.getenv("BRAIN_EMPTY_RETRY_DELAY", "0.8")))
+    brain_empty_cooldown: float = field(default_factory=lambda: float(os.getenv("BRAIN_EMPTY_COOLDOWN", "900")))
+    brain_balance_cooldown: float = field(
+        default_factory=lambda: float(os.getenv("BRAIN_BALANCE_COOLDOWN", "600"))
+    )
+    # 余额巡检：低于预警线就私聊 owner；0 关闭
+    balance_alert_threshold: float = field(
+        default_factory=lambda: float(os.getenv("BALANCE_ALERT_THRESHOLD", "5"))
+    )
+    balance_check_seconds: float = field(
+        default_factory=lambda: float(os.getenv("BALANCE_CHECK_SECONDS", "21600"))
+    )
 
     # 识图（图片 / 表情包）
     vision_enabled: bool = field(default_factory=lambda: os.getenv("VISION_ENABLED", "1") == "1")
@@ -167,6 +191,57 @@ class Settings:
 
     # 长期记忆 / 情绪 / 生活线（自主意识）
     memory_recall_k: int = field(default_factory=lambda: int(os.getenv("MEMORY_RECALL_K", "8")))
+    memory_embedding_enabled: bool = field(
+        default_factory=lambda: os.getenv("MEMORY_EMBEDDING_ENABLED", "1") == "1"
+    )
+    embedding_model: str = field(
+        default_factory=lambda: os.getenv("EMBEDDING_MODEL", "qwen3.7-text-embedding")
+    )
+    embedding_dim: int = field(default_factory=lambda: int(os.getenv("EMBEDDING_DIM", "1024")))
+    embedding_api_key: str = field(default_factory=lambda: os.getenv("EMBEDDING_API_KEY", ""))
+    embedding_base: str = field(
+        default_factory=lambda: os.getenv(
+            "EMBEDDING_BASE", "https://dashscope.aliyuncs.com/compatible-mode/v1"
+        )
+    )
+    embedding_timeout: float = field(default_factory=lambda: float(os.getenv("EMBEDDING_TIMEOUT", "30")))
+    memory_embed_batch: int = field(default_factory=lambda: int(os.getenv("MEMORY_EMBED_BATCH", "8")))
+    memory_vector_k: int = field(default_factory=lambda: int(os.getenv("MEMORY_VECTOR_K", "12")))
+    world_state_enabled: bool = field(
+        default_factory=lambda: os.getenv("WORLD_STATE_ENABLED", "1") == "1"
+    )
+    world_state_default_ttl: float = field(
+        default_factory=lambda: float(os.getenv("WORLD_STATE_DEFAULT_TTL", "7200"))
+    )
+    world_state_prop_ttl: float = field(
+        default_factory=lambda: float(os.getenv("WORLD_STATE_PROP_TTL", "21600"))
+    )
+    friend_profile_enabled: bool = field(
+        default_factory=lambda: os.getenv("FRIEND_PROFILE_ENABLED", "1") == "1"
+    )
+    friend_profile_days: int = field(default_factory=lambda: int(os.getenv("FRIEND_PROFILE_DAYS", "7")))
+    friend_profile_recent_days: int = field(
+        default_factory=lambda: int(os.getenv("FRIEND_PROFILE_RECENT_DAYS", "3"))
+    )
+    friend_profile_min_samples: int = field(
+        default_factory=lambda: int(os.getenv("FRIEND_PROFILE_MIN_SAMPLES", "100"))
+    )
+    friend_profile_refresh_hours: float = field(
+        default_factory=lambda: float(os.getenv("FRIEND_PROFILE_REFRESH_HOURS", "6"))
+    )
+    memory_event_vector_k: int = field(
+        default_factory=lambda: int(os.getenv("MEMORY_EVENT_VECTOR_K", "4"))
+    )
+    memory_hygiene_enabled: bool = field(
+        default_factory=lambda: os.getenv("MEMORY_HYGIENE_ENABLED", "1") == "1"
+    )
+    memory_hygiene_dry_run: bool = field(
+        default_factory=lambda: os.getenv("MEMORY_HYGIENE_DRY_RUN", "1") == "1"
+    )
+    memory_dedupe_threshold: float = field(
+        default_factory=lambda: float(os.getenv("MEMORY_DEDUPE_THRESHOLD", "0.90"))
+    )
+    memory_archive_days: int = field(default_factory=lambda: int(os.getenv("MEMORY_ARCHIVE_DAYS", "180")))
     memory_memo_enabled: bool = field(
         default_factory=lambda: os.getenv("MEMORY_MEMO_ENABLED", "1") == "1"
     )
@@ -182,6 +257,9 @@ class Settings:
     memory_memo_max_chars: int = field(
         default_factory=lambda: int(os.getenv("MEMORY_MEMO_MAX_CHARS", "1200"))
     )
+    memory_memo_batch: int = field(
+        default_factory=lambda: int(os.getenv("MEMORY_MEMO_BATCH", "60"))
+    )
     memory_events_k: int = field(
         default_factory=lambda: int(os.getenv("MEMORY_EVENTS_K", "8"))
     )
@@ -191,7 +269,111 @@ class Settings:
     memory_notes_k: int = field(
         default_factory=lambda: int(os.getenv("MEMORY_NOTES_K", "3"))
     )
+    # 夜间巩固：把当天的情节碎片重组成几张「真的记得的」情节卡
+    memory_episodes_enabled: bool = field(
+        default_factory=lambda: os.getenv("MEMORY_EPISODES_ENABLED", "1") == "1"
+    )
+    memory_episodes_k: int = field(
+        default_factory=lambda: int(os.getenv("MEMORY_EPISODES_K", "6"))
+    )
+    memory_episodes_days: int = field(
+        default_factory=lambda: int(os.getenv("MEMORY_EPISODES_DAYS", "7"))
+    )
+    memory_episode_min_events: int = field(
+        default_factory=lambda: int(os.getenv("MEMORY_EPISODE_MIN_EVENTS", "3"))
+    )
+    memory_episode_max_cards: int = field(
+        default_factory=lambda: int(os.getenv("MEMORY_EPISODE_MAX_CARDS", "8"))
+    )
+    # 夜间自省：她只读翻自己的工程，出一份复盘提案并发消息给 owner
+    # ------------------------------------------------------------ 可用性（P2）
+    availability_enabled: bool = field(
+        default_factory=lambda: os.getenv("AVAILABILITY_ENABLED", "1") == "1"
+    )
+    availability_busy_max_seconds: float = field(
+        default_factory=lambda: float(os.getenv("AVAILABILITY_BUSY_MAX_SECONDS", "600"))
+    )
+    availability_low_max_seconds: float = field(
+        default_factory=lambda: float(os.getenv("AVAILABILITY_LOW_MAX_SECONDS", "120"))
+    )
+    availability_night_max_seconds: float = field(
+        default_factory=lambda: float(os.getenv("AVAILABILITY_NIGHT_MAX_SECONDS", "900"))
+    )
+    availability_night_start: int = field(
+        default_factory=lambda: int(os.getenv("AVAILABILITY_NIGHT_START", "23"))
+    )
+    availability_night_end: int = field(
+        default_factory=lambda: int(os.getenv("AVAILABILITY_NIGHT_END", "7"))
+    )
+    availability_conversation_idle: float = field(
+        default_factory=lambda: float(os.getenv("AVAILABILITY_CONVERSATION_IDLE", "600"))
+    )
+    availability_refusal_cooldown: float = field(
+        default_factory=lambda: float(os.getenv("AVAILABILITY_REFUSAL_COOLDOWN", "21600"))
+    )
+    availability_refusal_daily_max: int = field(
+        default_factory=lambda: int(os.getenv("AVAILABILITY_REFUSAL_DAILY_MAX", "2"))
+    )
+    availability_refusal_valence: float = field(
+        default_factory=lambda: float(os.getenv("AVAILABILITY_REFUSAL_VALENCE", "0.25"))
+    )
+    availability_refusal_tension: float = field(
+        default_factory=lambda: float(os.getenv("AVAILABILITY_REFUSAL_TENSION", "55"))
+    )
+
+    self_review_enabled: bool = field(
+        default_factory=lambda: os.getenv("SELF_REVIEW_ENABLED", "1") == "1"
+    )
+    self_review_time: str = field(
+        default_factory=lambda: (os.getenv("SELF_REVIEW_TIME") or "23:40").strip()
+    )
+    self_review_max_rounds: int = field(
+        default_factory=lambda: int(os.getenv("SELF_REVIEW_MAX_ROUNDS", "8"))
+    )
+    self_review_timeout: float = field(
+        default_factory=lambda: float(os.getenv("SELF_REVIEW_TIMEOUT", "300"))
+    )
+    self_review_backoff: float = field(
+        default_factory=lambda: float(os.getenv("SELF_REVIEW_BACKOFF", "3600"))
+    )
+    self_review_model: str = field(
+        default_factory=lambda: (os.getenv("SELF_REVIEW_MODEL") or "").strip()
+    )
+    self_review_notify: bool = field(
+        default_factory=lambda: os.getenv("SELF_REVIEW_NOTIFY", "0") == "1"
+    )
+    # 自己的本子：只允许她往 love/ 里写 Markdown 文档
+    love_enabled: bool = field(default_factory=lambda: os.getenv("LOVE_ENABLED", "1") == "1")
+
+    # 想法流：没人说话时她自己的心里话（不发送，只影响上下文）
+    context_soft_limit: int = field(default_factory=lambda: int(os.getenv("CONTEXT_SOFT_LIMIT", "20000")))
+    thoughts_enabled: bool = field(default_factory=lambda: os.getenv("THOUGHTS_ENABLED", "1") == "1")
+    roadmap_enabled: bool = field(default_factory=lambda: os.getenv("ROADMAP_ENABLED", "1") == "1")
+    roadmap_path: str = field(default_factory=lambda: os.getenv("ROADMAP_PATH", "docs/ROADMAP.md"))
+    roadmap_max_chars: int = field(default_factory=lambda: int(os.getenv("ROADMAP_MAX_CHARS", "1500")))
+    roadmap_owner_only: bool = field(default_factory=lambda: os.getenv("ROADMAP_OWNER_ONLY", "1") == "1")
+    thoughts_interval_seconds: int = field(
+        default_factory=lambda: int(os.getenv("THOUGHTS_INTERVAL_SECONDS", "1500"))
+    )
+    thoughts_max_daily: int = field(default_factory=lambda: int(os.getenv("THOUGHTS_MAX_DAILY", "40")))
+    thoughts_window_start: int = field(default_factory=lambda: int(os.getenv("THOUGHTS_WINDOW_START", "8")))
+    thoughts_window_end: int = field(default_factory=lambda: int(os.getenv("THOUGHTS_WINDOW_END", "24")))
+    love_dir: str = field(default_factory=lambda: (os.getenv("LOVE_DIR") or "love").strip())
+    love_max_chars: int = field(default_factory=lambda: int(os.getenv("LOVE_MAX_CHARS", "8000")))
+    love_daily_max: int = field(default_factory=lambda: int(os.getenv("LOVE_DAILY_MAX", "5")))
     reflection_enabled: bool = field(default_factory=lambda: os.getenv("REFLECTION_ENABLED", "1") == "1")
+    # 在场感：她此刻在哪、在做什么（每 15 分钟推进一次）
+    presence_enabled: bool = field(default_factory=lambda: os.getenv("PRESENCE_ENABLED", "1") == "1")
+    presence_stay_probability: float = field(
+        default_factory=lambda: float(os.getenv("PRESENCE_STAY_PROBABILITY", "0.7"))
+    )
+    presence_min_minutes: int = field(default_factory=lambda: int(os.getenv("PRESENCE_MIN_MINUTES", "15")))
+    presence_max_minutes: int = field(default_factory=lambda: int(os.getenv("PRESENCE_MAX_MINUTES", "90")))
+    presence_history: int = field(default_factory=lambda: int(os.getenv("PRESENCE_HISTORY", "20")))
+    presence_night_sleep: bool = field(
+        default_factory=lambda: os.getenv("PRESENCE_NIGHT_SLEEP", "1") == "1"
+    )
+
     mood_enabled: bool = field(default_factory=lambda: os.getenv("MOOD_ENABLED", "1") == "1")
     mood_style_map: bool = field(default_factory=lambda: os.getenv("MOOD_STYLE_MAP", "1") == "1")
     mood_fatigue_per_reply: float = field(
@@ -211,6 +393,24 @@ class Settings:
     )
 
     # 性格层：长期倾向 + 年轮留痕
+    relationship_enabled: bool = field(default_factory=lambda: os.getenv("RELATIONSHIP_ENABLED", "1") == "1")
+    relationship_seed_owner: float = field(default_factory=lambda: float(os.getenv("RELATIONSHIP_SEED_OWNER", "35")))
+    relationship_seed_default: float = field(default_factory=lambda: float(os.getenv("RELATIONSHIP_SEED_DEFAULT", "20")))
+    relationship_influence: bool = field(
+        default_factory=lambda: os.getenv("RELATIONSHIP_INFLUENCE", "1") == "1"
+    )
+    relationship_daily_cap: float = field(
+        default_factory=lambda: float(os.getenv("RELATIONSHIP_DAILY_CAP", "8"))
+    )
+    relationship_decay_warmth: float = field(
+        default_factory=lambda: float(os.getenv("RELATIONSHIP_DECAY_WARMTH", "1.0"))
+    )
+    relationship_decay_tension: float = field(
+        default_factory=lambda: float(os.getenv("RELATIONSHIP_DECAY_TENSION", "3.0"))
+    )
+    relationship_neglect_days: float = field(
+        default_factory=lambda: float(os.getenv("RELATIONSHIP_NEGLECT_DAYS", "7"))
+    )
     personality_enabled: bool = field(
         default_factory=lambda: os.getenv("PERSONALITY_ENABLED", "1") == "1"
     )
@@ -238,6 +438,7 @@ class Settings:
         default_factory=lambda: float(os.getenv("LIFE_EVENT_PROBABILITY", "0.5"))
     )
     nightly_time: str = field(default_factory=lambda: os.getenv("NIGHTLY_TIME", "23:30"))
+    nightly_grace_hours: int = field(default_factory=lambda: int(os.getenv("NIGHTLY_GRACE_HOURS", "6")))
     mood_baseline_valence: float = field(default_factory=lambda: float(os.getenv("MOOD_BASE_VALENCE", "0.44")))
     mood_baseline_arousal: float = field(default_factory=lambda: float(os.getenv("MOOD_BASE_AROUSAL", "0.38")))
     mood_baseline_energy: float = field(default_factory=lambda: float(os.getenv("MOOD_BASE_ENERGY", "0.70")))
@@ -269,6 +470,12 @@ class Settings:
     )
     qzone_feed_window_start: int = field(default_factory=lambda: int(os.getenv("QZONE_FEED_WINDOW_START", "10")))
     qzone_feed_window_end: int = field(default_factory=lambda: int(os.getenv("QZONE_FEED_WINDOW_END", "22")))
+    qzone_feed_image_enabled: bool = field(
+        default_factory=lambda: os.getenv("QZONE_FEED_IMAGE_ENABLED", "1") == "1"
+    )
+    qzone_feed_image_max: int = field(
+        default_factory=lambda: int(os.getenv("QZONE_FEED_IMAGE_MAX", "1"))
+    )
 
     # 自发私聊：她自己想起他、来找他说话（低频，默认每天最多 1 条）
     proactive_message_enabled: bool = field(
@@ -317,6 +524,17 @@ class Settings:
     image_reply_min_interval: float = field(
         default_factory=lambda: float(os.getenv("IMAGE_REPLY_MIN_INTERVAL", "90"))
     )
+    # 画图（[[画: ...]]）：手绘小画，默认走免费档；单独配额
+    image_draw_enabled: bool = field(
+        default_factory=lambda: os.getenv("IMAGE_DRAW_ENABLED", "1") == "1"
+    )
+    image_draw_style: str = field(default_factory=lambda: os.getenv("IMAGE_DRAW_STYLE", "sketch"))
+    image_draw_daily_max: int = field(
+        default_factory=lambda: int(os.getenv("IMAGE_DRAW_DAILY_MAX", "5"))
+    )
+    image_draw_min_interval: float = field(
+        default_factory=lambda: float(os.getenv("IMAGE_DRAW_MIN_INTERVAL", "180"))
+    )
     imagegen_style: str = field(default_factory=lambda: os.getenv("IMAGEGEN_STYLE", "anime"))
     imagegen_model: str = field(default_factory=lambda: os.getenv("IMAGEGEN_MODEL", "flux"))
     imagegen_timeout: float = field(default_factory=lambda: float(os.getenv("IMAGEGEN_TIMEOUT", "120")))
@@ -345,7 +563,7 @@ class Settings:
         default_factory=lambda: int(os.getenv("PROFILE_SIGNATURE_MAX", "24"))
     )
     imagegen_reference: Path = field(
-        default_factory=lambda: ROOT / "assets" / "personas" / "xiaojingyu-appearance.png"
+        default_factory=lambda: ROOT / "assets" / "personas" / "xiaojingyu-ref-front.png"
     )
 
     # 安全 / 限速
@@ -356,6 +574,40 @@ class Settings:
         default_factory=lambda: int(os.getenv("QB_SEND_SOFT_LIMIT", "60"))
     )
     log_path: Path = field(default_factory=lambda: ROOT / "logs" / "qqbot.log")
+
+    # ---- 主动性 v2（意图池 + λ 节流），默认关闭 ----
+    proactive_v2_enabled: bool = field(
+        default_factory=lambda: os.getenv("PROACTIVE_V2_ENABLED", "0") == "1"
+    )
+    proactive_v2_users: list[int] = field(
+        default_factory=lambda: [
+            int(item)
+            for item in os.getenv("PROACTIVE_V2_USERS", "").split(",")
+            if item.strip().isdigit()
+        ]
+    )
+    initiative_daily_max: int = field(default_factory=lambda: int(os.getenv("INITIATIVE_DAILY_MAX", "2")))
+    initiative_cooldown_seconds: int = field(
+        default_factory=lambda: int(os.getenv("INITIATIVE_COOLDOWN_SECONDS", "14400"))
+    )
+    initiative_impulse_daily_max: int = field(
+        default_factory=lambda: int(os.getenv("INITIATIVE_IMPULSE_DAILY_MAX", "2"))
+    )
+    initiative_repeat_threshold: float = field(
+        default_factory=lambda: float(os.getenv("INITIATIVE_REPEAT_THRESHOLD", "0.8"))
+    )
+    initiative_warmth_gain: float = field(
+        default_factory=lambda: float(os.getenv("INITIATIVE_WARMTH_GAIN", "0.4"))
+    )
+    initiative_backoff_days: int = field(
+        default_factory=lambda: int(os.getenv("INITIATIVE_BACKOFF_DAYS", "3"))
+    )
+    initiative_memory_days: int = field(
+        default_factory=lambda: int(os.getenv("INITIATIVE_MEMORY_DAYS", "14"))
+    )
+    initiative_share_image_enabled: bool = field(
+        default_factory=lambda: os.getenv("INITIATIVE_SHARE_IMAGE", "0") == "1"
+    )
 
     version: str = "0.1.0"
 

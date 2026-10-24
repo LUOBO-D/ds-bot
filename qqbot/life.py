@@ -17,6 +17,7 @@ from datetime import date, datetime, timedelta
 from typing import Any
 
 from .brain import Brain, BrainError
+from . import personas
 from .config import settings
 from .emotion import Mood
 from .store import Store
@@ -27,10 +28,10 @@ log = logging.getLogger("qqbot.life")
 def _p() -> str:
     from . import personas
 
-    return personas.active()
+    return personas.current()
 
-LIFE_SYSTEM = """你在扮演「沈知微」的日常，为她生成符合人设的生活碎片。只输出 JSON，不要多余文字。
-她：27 岁，杭州，文学图书编辑，独居，猫叫芝麻，说话温柔知性但不端，偶尔自嘲。"""
+LIFE_SYSTEM = """你在扮演「{name}」的日常，为她生成符合人设的生活碎片。只输出 JSON，不要多余文字。
+以她角色卡里的身份、职业、住处、习惯为准；写具体的小动作，不写空泛心情。"""
 
 PLAN_PROMPT = """今天是 {day}（{weekday}）。她现在的心情：{mood}。
 
@@ -94,7 +95,7 @@ class LifeService:
         try:
             out = await self.brain.complete(
                 [
-                    {"role": "system", "content": LIFE_SYSTEM},
+                    {"role": "system", "content": LIFE_SYSTEM.replace("{name}", personas.name(_p()))},
                     {"role": "user", "content": payload},
                 ],
                 temperature=0.9,
@@ -148,7 +149,7 @@ class LifeService:
         try:
             out = await self.brain.complete(
                 [
-                    {"role": "system", "content": LIFE_SYSTEM},
+                    {"role": "system", "content": LIFE_SYSTEM.replace("{name}", personas.name(_p()))},
                     {"role": "user", "content": payload},
                 ],
                 temperature=0.95,

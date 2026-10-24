@@ -38,3 +38,11 @@ node_modules/
 # ����̬����ǰ����Ľ�ɫ��ָ��
 assets/personas/active.json
 qrcode-login.png
+
+# ---- 含真实好友 QQ 的本地数据（不入库，示例见 assets/friends.example.json）----
+assets/friends.json
+.tmp_test/
+
+# ---- 她自己的本子：只保留说明，内容不入库 ----
+love/*.md
+!love/README.md

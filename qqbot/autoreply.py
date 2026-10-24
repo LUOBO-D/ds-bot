@@ -19,9 +19,14 @@ from pathlib import Path
 from typing import Any
 
 from . import personas
-from .brain import Brain, BrainError
+from .brain import CONTINUITY_RULES, Brain, BrainError
+from . import friends
 from .config import settings
 from .onebot import OneBotClient
+from .love import LoveNotes, extract_note
+from .context_budget import monitor as monitor_context
+from .reader import RepoReader
+from .roadmap import Roadmap
 from .store import Store
 from .tools import Actions
 
@@ -80,8 +85,13 @@ def segment_text(seg: dict[str, Any]) -> str:
         return " @全体成员 " if qq == "all" else f" @{qq} "
     if kind == "image":
         return "[表情包]" if str(data.get("sub_type")) == "1" else "[图片]"
-    if kind in ("mface", "face"):
-        return "[表情包]" if kind == "mface" else "[表情]"
+    if kind == "mface":
+        return "[表情包]"
+    if kind == "face":
+        from .vision import FACE_NAMES
+
+        name = FACE_NAMES.get(int(data.get("id") or 0))
+        return f"[小黄脸：{name}]" if name else "[小黄脸]"
     if kind == "record":
         return "[语音]"
     if kind == "video":
@@ -103,11 +113,57 @@ def segment_text(seg: dict[str, Any]) -> str:
     return f"[{kind}]"
 
 
+_COMMAND_PREFIXES = ("切换角色", "角色列表", "当前角色", "切回", "换回")
+# 主人专属：一句话让她当场翻一遍工程（只读，结果直接发回这个会话）
+_SELF_REVIEW_PREFIXES = (
+    "看看工程",
+    "看下工程",
+    "看看代码",
+    "查查工程",
+    "工程复盘",
+    "翻翻工程",
+    "/review",
+    "/工程",
+)
+
+
+def _is_self_review_command(text: str) -> bool:
+    t = (text or "").strip().lower()
+    return any(t.startswith(key) for key in _SELF_REVIEW_PREFIXES)
+
+
+# 说「看到了」的措辞；命中且当轮没有 [读取] 块就记一笔
+_CLAIM_WORDS = (
+    "看到了",
+    "我看了",
+    "瞄了一眼",
+    "瞄了眼",
+    "看过了",
+    "我看见了",
+    "看清了",
+    "能看到",
+    "能看见",
+)
+# 带这些否定的句子不算声称
+_CLAIM_DENY_WORDS = (
+    "看不到",
+    "没看到",
+    "看不见",
+    "看不清",
+    "没看清",
+    "不能看",
+    "没法看",
+    "你看到了",
+    "看到了吗",
+    "看到没",
+)
+
+
 def _looks_like_command(text: str) -> bool:
     t = (text or "").strip()
     if not t or len(t) > 40:
         return False
-    return any(t.startswith(key) for key in ("切换角色", "角色列表", "当前角色", "切回", "换回"))
+    return any(t.startswith(key) for key in (*_COMMAND_PREFIXES, *_SELF_REVIEW_PREFIXES))
 
 
 def message_text(event: dict[str, Any]) -> str:
@@ -120,6 +176,18 @@ def message_text(event: dict[str, Any]) -> str:
 
 
 class AutoReply:
+    # 他说「画一个/画张/帮我画」这类话，就直接走画图分支（不指望模型写标记）
+    _DRAW_WORDS = (
+        "画一", "画个", "画张", "画一下", "帮我画", "给我画", "画幅",
+        "涂鸦", "简笔画", "手绘", "画只", "画条", "画朵", "画把",
+    )
+    # 她嘴上说「画好了」但没给标记时，按原话补一张
+    _DRAW_CLAIM_RE = re.compile(r"(画好|画完|画了|画张|画个|画给你|画一下|涂鸦|简笔画|手绘)")
+
+    @classmethod
+    def _wants_draw(cls, text: str) -> bool:
+        return any(word in (text or "") for word in cls._DRAW_WORDS)
+
     def __init__(
         self,
         ob: OneBotClient,
@@ -135,7 +203,15 @@ class AutoReply:
         asr: Any | None = None,
         stickers: Any | None = None,
         personality: Any | None = None,
+        presence: Any | None = None,
         imagegen: Any | None = None,
+        friend_profile: Any | None = None,
+        world: Any | None = None,
+        relationships: Any | None = None,
+        self_review: Any | None = None,
+        availability: Any | None = None,
+        love: LoveNotes | None = None,
+        thoughts: Any | None = None,
     ) -> None:
         self.ob = ob
         self.store = store
@@ -143,7 +219,18 @@ class AutoReply:
         self.brain = brain
         self.memory = memory
         self.mood = mood
+        self.relationships = relationships
+        self.self_review = self_review
+        self.availability = availability
+        self.love = love
+        self.thoughts = thoughts
+        self._last_context_report: dict[str, Any] = {}
+        self.reader = RepoReader()
+        self.roadmap = Roadmap()
         self.personality = personality
+        self.presence = presence
+        self.friend_profile = friend_profile
+        self.world = world
         self.life = life
         self.proactive = proactive
         self.vision = vision
@@ -174,6 +261,8 @@ class AutoReply:
             "last_reply_at": None,
             "last_error": None,
             "last_latency_ms": None,
+            "reads": 0,
+            "claims_without_read": 0,
         }
 
     # ------------------------------------------------------------ 生命周期
@@ -301,11 +390,15 @@ class AutoReply:
         log.info("收到待回复消息 user=%s mid=%s text=%r", uid, message_id, text[:80])
 
     async def _handle_command(self, uid: int, text: str) -> None:
-        """角色切换类指令：不经过大脑，直接回执。"""
+        """角色切换类指令：不经过大脑，直接回执（只影响这个好友）。"""
         try:
+            personas.use(personas.active(uid))
             t = text.strip()
+            if _is_self_review_command(t):
+                await self._chat_self_review(uid)
+                return
             if t.startswith("角色列表"):
-                items = personas.listing()
+                items = personas.listing(uid)
                 lines = [
                     f"{index + 1}. {item['name']}" + ("（当前）" if item["active"] else "")
                     for index, item in enumerate(items)
@@ -315,7 +408,7 @@ class AutoReply:
                 )
                 return
             if t.startswith("当前角色"):
-                await self.actions.send_text("private", uid, f"现在是 {personas.name()}。")
+                await self.actions.send_text("private", uid, f"现在是 {personas.name(personas.active(uid))}。")
                 return
             if t.startswith("切回") or t.startswith("换回"):
                 slug = personas.FALLBACK_PERSONA if personas.exists(personas.FALLBACK_PERSONA) else None
@@ -330,14 +423,64 @@ class AutoReply:
             if not slug:
                 await self.actions.send_text("private", uid, "没找到这张角色卡，说「角色列表」看看有哪些。")
                 return
-            personas.set_active(slug)
+            personas.set_active(slug, uid=uid)
+            personas.use(slug)
             self.mood.reload()
             self.stats["switches"] = int(self.stats.get("switches") or 0) + 1
             self.stats["persona"] = slug
             log.info("切换角色 -> %s (user=%s)", slug, uid)
-            await self.actions.send_text("private", uid, f"换好了，现在是 {personas.name(slug)}。")
+            await self.actions.send_text(
+                "private", uid, f"换好了，现在是 {personas.name(slug)}。只对你生效，别人不受影响。"
+            )
         except Exception:
             log.exception("角色指令执行失败")
+
+    async def _chat_self_review(self, uid: int) -> None:
+        """聊天里点名的即时复盘：只有主人能触发，跑完把结论发回私聊。"""
+        if not settings.owner_uid or int(uid) != int(settings.owner_uid):
+            await self.actions.send_text("private", uid, "这个只有主人能看。")
+            return
+        if self.self_review is None or not settings.self_review_enabled:
+            await self.actions.send_text("private", uid, "自省模块没开，现在看不了。")
+            return
+        await self.actions.send_text("private", uid, "行，我去翻翻工程，几十秒，看完跟你说。")
+        # 复盘要跑好几次模型，不能卡住回复队列
+        asyncio.create_task(self._chat_self_review_run(uid), name=f"self-review-chat-{uid}")
+
+    async def _chat_self_review_run(self, uid: int) -> None:
+        day = ""
+        try:
+            day = self.store.get_kv("self_review_day") or ""
+        except Exception:
+            day = ""
+        try:
+            review = await self.self_review.run(notify=False)
+        except Exception as exc:
+            log.exception("聊天触发自省失败")
+            await self.actions.send_text("private", uid, f"翻到一半出错了：{exc}")
+            return
+        if review.get("skipped"):
+            await self.actions.send_text("private", uid, "上一轮复盘还没跑完，等它结束再说。")
+            return
+        if review.get("error"):
+            await self.actions.send_text("private", uid, f"这次没翻完：{review['error']}")
+            return
+        text = self.self_review.format_message(review)
+        try:
+            await self.actions.send_text("private", uid, text)
+            self.store.mark_self_review_delivered(int(review["id"]))
+        except Exception:
+            log.exception("聊天自省结果发送失败")
+        # 手动触发只是「现在看一眼」，不占用当晚的自动复盘
+        today = str(review.get("day") or "")
+        if today and day != today:
+            try:
+                if day:
+                    self.store.set_kv("self_review_day", day)
+                else:
+                    self.store.delete_kv("self_review_day")
+            except Exception:
+                log.warning("恢复自省日期标记失败")
 
     async def _debounce_loop(self) -> None:
         while True:
@@ -392,7 +535,13 @@ class AutoReply:
                         )
                     except Exception:
                         log.exception("识图失败 mid=%s", message_id)
-                out.append(f"[{label}：{desc}]" if desc else f"[{label}]")
+                if desc:
+                    from .vision import clean_summary
+
+                    clean = clean_summary(desc)
+                    out.append(f"[{label}] {clean}" if clean else f"[{label}]")
+                else:
+                    out.append(f"[{label}]")
                 if sticker and desc and self.stickers is not None:
                     try:
                         await self.stickers.consider(
@@ -431,6 +580,8 @@ class AutoReply:
         return joined
 
     async def _respond_locked(self, uid: int, slot: dict[str, Any]) -> None:
+        # 这个任务只服务一个人：把角色上下文切到他自己的卡，隔离并发
+        personas.use(personas.active(uid))
         name = slot["name"]
         self._pending.pop(uid, None)
         parts: list[str] = []
@@ -448,6 +599,26 @@ class AutoReply:
             brain_text += "\n（这条语音已经自动转成文字给你了，你听得见他说什么。可以顺着内容接话，也可以逗他、吐槽他的声音，或者吐槽他发语音，但别装听不见。）"
         elif "[图片：" in user_text or "[表情包：" in user_text:
             brain_text += "\n（图片内容已经描述给你了，你看得到。怎么接看你当下的心情——可以聊画面细节，也可以拿它打趣，或者顺着他刚才的话说下去，别每次都同一句。）"
+        # 可用性（P2）：先按状态晚回一会儿，再判断要不要软拒一次
+        if self.availability is not None:
+            try:
+                state = self.availability.state(uid)
+                if state.get("delay"):
+                    delay = float(state["delay"])
+                    self.stats["late_replies"] = int(self.stats.get("late_replies") or 0) + 1
+                    self.stats["late_seconds"] = float(self.stats.get("late_seconds") or 0) + delay
+                    log.info("晚回 %.1fs（%s）", delay, state.get("reason") or state.get("mode"))
+                    await asyncio.sleep(delay)
+                refuse, _why = self.availability.allow_refusal(uid)
+                if refuse:
+                    line = self.availability.refusal_line(uid)
+                    await self.actions.send_text("private", uid, line)
+                    self.availability.note_refusal(uid)
+                    self.stats["refusals"] = int(self.stats.get("refusals") or 0) + 1
+                    log.info("软拒一次：%r", line)
+                    return
+            except Exception:  # noqa: BLE001
+                log.exception("可用性检查失败，按正常回复处理")
         t0 = time.perf_counter()
         try:
             self._capture_memory(uid, user_text)
@@ -467,6 +638,11 @@ class AutoReply:
                 except Exception:
                     log.exception("聊天时刷空间失败")
                 social_text = "\n\n".join(piece for piece in (acted, seen) if piece)
+            if self.presence is not None:
+                try:
+                    await self.presence.wake_if_asleep()
+                except Exception:  # noqa: BLE001
+                    log.exception("叫醒在场状态失败")
             ctx = await self._context(uid, user_text, social_text=social_text)
             avoid = [
                 str(item.get("content") or "")
@@ -482,6 +658,7 @@ class AutoReply:
                 multi_max=settings.reply_multi_max,
                 avoid_texts=avoid,
                 allow_image=settings.image_reply_enabled,
+                allow_state=settings.world_state_enabled,
                 **ctx,
             )
             quote_index = out.get("quote_index")
@@ -510,6 +687,47 @@ class AutoReply:
                     log.exception("重生成回复失败，沿用原回复")
             if not bubbles:
                 raise BrainError("大脑返回空回复")
+            self._check_vision_claim(uid, bubbles, ctx.get("read_text") or "", user_text)
+            if self.world is not None and settings.world_state_enabled:
+                claims = self.world.claims_of(out)
+                conflicts = self.world.conflicts(uid, claims)
+                if conflicts:
+                    note = self.world.guard_note(conflicts)
+                    try:
+                        retry = await self.brain.chat(
+                            user_text=brain_text + "\n（" + note + "）",
+                            history=history,
+                            user_name=name,
+                            now_text=datetime.now().strftime("%Y-%m-%d %H:%M"),
+                            multi=settings.reply_multi,
+                            multi_max=settings.reply_multi_max,
+                            avoid_texts=avoid,
+                            allow_image=settings.image_reply_enabled,
+                            allow_state=True,
+                            **ctx,
+                        )
+                        fresh = [b.strip() for b in (retry.get("bubbles") or []) if b.strip()]
+                        if fresh and not self.world.conflicts(uid, self.world.claims_of(retry)):
+                            out = retry
+                            bubbles = fresh
+                            claims = self.world.claims_of(retry)
+                            self.stats["world_regenerated"] = int(self.stats.get("world_regenerated") or 0) + 1
+                            log.info("世界状态冲突，已按账本重说一次 user=%s", uid)
+                        else:
+                            bubbles = ["……等一下，我刚那句别算，我重新想一下。"]
+                            claims = []
+                            self.stats["world_blocked"] = int(self.stats.get("world_blocked") or 0) + 1
+                            log.warning("世界状态冲突未化解，已降级 user=%s conflicts=%s", uid, conflicts)
+                    except Exception:  # noqa: BLE001
+                        log.exception("世界状态重说失败 user=%s", uid)
+                if claims:
+                    written = self.world.apply(uid, claims)
+                    log.info("世界状态登记 %s 条 user=%s", written, uid)
+            bubbles, written_notes = self._extract_love_notes(bubbles, uid=uid)
+            if written_notes:
+                self.stats["love_notes"] = int(self.stats.get("love_notes") or 0) + written_notes
+            if not bubbles:
+                bubbles = ["（低头在本子上写了两笔）"]
             pause = 0.0
             if self.mood is not None:
                 try:
@@ -548,9 +766,19 @@ class AutoReply:
                     log.info("引用回复 user=%s quote_msg=%s", uid, quote_id)
                 self.stats["bubbles_sent"] = int(self.stats.get("bubbles_sent") or 0) + 1
             reply = "\n".join(bubbles)
+            if self.availability is not None:
+                try:
+                    self.availability.note_reply(uid)
+                except Exception:  # noqa: BLE001
+                    log.debug("记录对话活跃时间失败", exc_info=True)
             self.stats["replied"] += 1
             self.stats["last_reply_at"] = time.time()
             self.stats["last_bubbles"] = len(bubbles)
+            if self.thoughts is not None:
+                try:
+                    self.thoughts.mark_used(self.thoughts.recent_ids(3))
+                except Exception:  # noqa: BLE001
+                    log.debug("标记想法已用失败", exc_info=True)
             self.stats["last_latency_ms"] = round((time.perf_counter() - t0) * 1000)
             if self.mood is not None:
                 try:
@@ -567,12 +795,25 @@ class AutoReply:
             )
             self._spawn_reflection(uid, user_text, reply, name)
             scene = out.get("image_scene") or ""
-            selfie = bool(out.get("image_selfie")) or self._scene_includes_self(scene)
-            if scene:
+            draw = bool(out.get("image_draw")) or self._wants_draw(user_text)
+            selfie = bool(out.get("image_selfie")) or (not draw and self._scene_includes_self(scene))
+            if draw:
+                if scene:
+                    log.info("画图（按标记）：%s", scene[:40])
+                    self._spawn_draw(uid, scene, bubbles=bubbles)
+                else:
+                    claimed = "".join(bubbles)[:300]
+                    log.info("画图（按上下文补一张）：%s", claimed[:40])
+                    self._spawn_draw(uid, "__derive__:" + claimed, bubbles=bubbles)
+            elif scene:
                 log.info("配图引擎：%s", "百炼 wan2.7（画面里有她）" if selfie else "CogView（纯场景）")
-            self._spawn_image_reply(uid, scene, bubbles=bubbles, selfie=selfie)
+                self._spawn_image_reply(uid, scene, bubbles=bubbles, selfie=selfie)
+            elif self._DRAW_CLAIM_RE.search("".join(bubbles)):
+                claimed = "".join(bubbles)[:300]
+                log.info("她说画好了但没写标记，按原话补一张：%s", claimed[:40])
+                self._spawn_draw(uid, "__derive__:" + claimed, bubbles=bubbles)
             self._spawn_sticker(uid)
-            self._spawn_followup(uid, name, bubbles, ctx)
+            self._spawn_followup(uid, name, bubbles, ctx, history)
             self._spawn_feed_impulse(user_text)
         except BrainError as exc:
             self.stats["errors"] += 1
@@ -600,6 +841,15 @@ class AutoReply:
             segs = row.get("segments")
             if not content and isinstance(segs, list) and segs:
                 content = "".join(segment_text(seg) for seg in segs)
+                if content.strip() in ("[表情包]", "[图片]") and row.get("message_id"):
+                    cached = self.store.image_summary(int(row["message_id"]))
+                    if cached and cached.get("summary"):
+                        from .vision import clean_summary
+
+                        clean = clean_summary(str(cached["summary"]))
+                        if clean:
+                            kind = "表情包" if cached.get("kind") == "sticker" else "图片"
+                            content = f"[{kind}] {clean}"
             content = " ".join(str(content).split()).strip()
             if not content:
                 continue
@@ -615,14 +865,14 @@ class AutoReply:
             return
         try:
             memory_id = self.store.add_memory(
-            content, kind="explicit", user_id=uid, persona=personas.active()
+            content, kind="explicit", user_id=uid, persona=personas.current()
         )
             log.info("记住 user=%s id=%s: %s", uid, memory_id, content[:60])
         except Exception:
             log.exception("写入长期记忆失败")
 
-    async def _friends_list_block(self) -> str:
-        """她的 QQ 好友名单（知道有谁，但不把别人的私事说出去）。缓存 600 秒。"""
+    async def _friends_list_text(self) -> str:
+        """她的 QQ 好友名单 + 标签（不带当前对话人，缓存 600 秒）。"""
         now = time.time()
         if self._friends_block and now - self._friends_block_at < 600:
             return self._friends_block
@@ -643,38 +893,85 @@ class AutoReply:
             if not fid or fid == self_id:
                 continue
             name = str(row.get("remark") or row.get("nickname") or fid).strip()
-            lines.append(f"- {name}（QQ {fid}）")
+            tag = friends.label(fid)
+            lines.append(f"- {name}（QQ {fid}）· {tag}")
         if not lines:
             return self._friends_block
         self._friends_block = (
             "你的 QQ 好友（你认得他们是谁；只有你自己主动提起、或对方问起时才自然带一句，"
-            "不要把别人的聊天内容和私事说出去）：\n" + "\n".join(lines[:30])
+            "不要把别人的聊天内容和私事说出去；每行后面是你给他们的标签）：\n" + "\n".join(lines[:30])
         )
         self._friends_block_at = now
         return self._friends_block
 
+    async def _friends_list_block(self, uid: int | None = None) -> str:
+        """好友名单 + 跟当前这个人的关系（每次都按 uid 拼，不吃缓存里的旧前缀）。"""
+        block = await self._friends_list_text()
+        if not uid:
+            return block
+        partner = friends.note(uid)
+        tag = friends.label(uid)
+        if not partner:
+            return block
+        return f"现在和你说话的人（QQ {uid}）——{tag}。{partner}\n\n" + block
+
     async def _context(self, uid: int, text: str, social_text: str | None = None) -> dict[str, str]:
-        """拼聊天时要用到的记忆 / 生活线 / 心情上下文。"""
+        """拼聊天时要用到的记忆 / 生活线 / 心情 / 在场感上下文。"""
         ctx = {
             "memory_text": "",
             "memo_text": "",
+            "diary_text": "",
             "life_text": "",
+            "presence_text": "",
+            "time_text": "",
             "social_text": "",
             "mood_text": "",
+            "relationship_text": "",
             "traits_text": "",
             "friends_text": "",
+            "friend_time_text": "",
+            "world_text": "",
+            "read_text": "",
+            "love_text": "",
+            "thought_text": "",
+            "roadmap_text": "",
         }
-        ctx["friends_text"] = await self._friends_list_block()
+        # 好友关系已写进角色卡（底层认知），不再作为回复前注入的规则块；
+        # `/api/brain` 仍可通过 _friends_list_block 查看名单。
+        ctx["friends_text"] = ""
         try:
+            if self.world is not None:
+                try:
+                    ctx["world_text"] = self.world.block(uid)
+                except Exception:  # noqa: BLE001
+                    log.exception("世界状态注入失败 uid=%s", uid)
+            if self.friend_profile is not None:
+                try:
+                    ctx["friend_time_text"] = self.friend_profile.block(uid)
+                except Exception:  # noqa: BLE001
+                    log.exception("好友作息画像注入失败 uid=%s", uid)
             if self.personality is not None:
                 ctx["traits_text"] = self.personality.prompt_block()
             if self.memory is not None:
-                recall = self.memory.recall(uid, text)
+                recall = await self.memory.recall(uid, text)
                 ctx["memory_text"] = self.memory.format_block(recall)
                 ids = [int(item["id"]) for item in recall.get("facts") or [] if item.get("id")]
                 self.store.touch_memories(ids[:8])
+            if self.memory is not None and getattr(self.memory, "diary_block", None):
+                ctx["diary_text"] = self.memory.diary_block()
             if self.memory is not None and getattr(self.memory, "memo_block", None):
                 ctx["memo_text"] = self.memory.memo_block(uid)
+            if self.presence is not None:
+                try:
+                    if self.presence.is_stale():
+                        await self.presence.tick(force=True)
+                except Exception:  # noqa: BLE001
+                    log.exception("聊天前补在场状态失败")
+                ctx["presence_text"] = self.presence.context_block()
+                try:
+                    ctx["time_text"] = self.presence.time_block(int(uid))
+                except Exception:  # noqa: BLE001
+                    ctx["time_text"] = ""
             if self.life is not None:
                 ctx["life_text"] = self.life.context_block()
             if social_text:
@@ -686,9 +983,109 @@ class AutoReply:
                     log.exception("拼社交上下文失败")
             if self.mood is not None:
                 ctx["mood_text"] = self.mood.prompt_block()
+            if self.relationships is not None:
+                try:
+                    ctx["relationship_text"] = self.relationships.block(int(uid))
+                except Exception:  # noqa: BLE001
+                    log.exception("关系块注入失败 uid=%s", uid)
+            if self.love is not None:
+                try:
+                    ctx["love_text"] = self.love.block()
+                except Exception:  # noqa: BLE001
+                    log.exception("本子状态注入失败 uid=%s", uid)
+            if self.thoughts is not None:
+                try:
+                    ctx["thought_text"] = self.thoughts.block()
+                except Exception:  # noqa: BLE001
+                    log.exception("想法流注入失败 uid=%s", uid)
+            if self.roadmap.owner_only(uid):
+                try:
+                    ctx["roadmap_text"] = self.roadmap.block()
+                except Exception:  # noqa: BLE001
+                    log.exception("路线图注入失败 uid=%s", uid)
+            if settings.owner_uid and int(uid) == int(settings.owner_uid) and text:
+                try:
+                    block = self.reader.handle(text)
+                except Exception:  # noqa: BLE001
+                    log.exception("读文件失败 uid=%s", uid)
+                    block = ""
+                if block:
+                    ctx["read_text"] = block
+                    self.stats["reads"] = int(self.stats.get("reads") or 0) + 1
+                    ok = not block.startswith("[读取失败]")
+                    try:
+                        self.store.audit(
+                            "autoreply",
+                            "read",
+                            {"uid": int(uid), "text": text[:120]},
+                            {"ok": ok, "size": len(block)},
+                            ok,
+                        )
+                    except Exception:  # noqa: BLE001
+                        log.exception("记录读文件审计失败")
         except Exception:
             log.exception("拼上下文失败，退回无记忆模式")
+        try:
+            ctx, report = monitor_context(ctx)
+            self._last_context_report = report
+            if report.get("dropped"):
+                self.store.set_kv("context.report", json.dumps(report, ensure_ascii=False))
+                log.warning("上下文超限，已丢弃 %s", report["dropped"])
+        except Exception:  # noqa: BLE001
+            log.exception("上下文预算监控失败")
         return ctx
+
+    def _extract_love_notes(self, bubbles: list[str], *, uid: int) -> tuple[list[str], int]:
+        """把回复里的 [[love]] 块取出来写成文档，并把整块从消息里删掉。"""
+        if self.love is None or not settings.love_enabled:
+            return bubbles, 0
+        kept: list[str] = []
+        written = 0
+        for bubble in bubbles:
+            cleaned, note = extract_note(bubble)
+            if note is None:
+                kept.append(bubble)
+                continue
+            if cleaned.strip():
+                kept.append(cleaned.strip())
+            if not (note.get("body") or "").strip():
+                continue
+            try:
+                result = self.love.write(
+                    note.get("title") or "",
+                    note.get("body") or "",
+                    source="chat",
+                )
+            except Exception:  # noqa: BLE001
+                log.exception("写本子失败 user=%s", uid)
+                result = {"ok": False, "error": "exception"}
+            if result.get("ok"):
+                written += 1
+            else:
+                # 写不进去就把话还给他，别让内容凭空消失
+                body = (note.get("body") or "").strip()[:400]
+                if body:
+                    kept.append(f"（想记下来但没写成：{body}）")
+                log.warning("本子写入失败，内容已保留在回复里 user=%s result=%s", uid, result)
+        return [item for item in kept if item.strip()], written
+
+    def _check_vision_claim(
+        self, uid: int, bubbles: list[str], read_text: str, user_text: str = ""
+    ) -> None:
+        """她声称「看到了」但没有读取记录，就记一笔（先只观测，不改写回复）。"""
+        if read_text:
+            return
+        if any(mark in user_text for mark in ("[图片", "[表情包", "[语音")):
+            # 消息附件本来就会被转成文字给她，说看到了不算编造
+            return
+        joined = "".join(bubbles)
+        if any(word in joined for word in _CLAIM_DENY_WORDS):
+            return
+        hit = next((word for word in _CLAIM_WORDS if word in joined), "")
+        if not hit:
+            return
+        self.stats["claims_without_read"] = int(self.stats.get("claims_without_read") or 0) + 1
+        log.warning("声称看到了但没有读取记录 user=%s word=%s text=%r", uid, hit, joined[:80])
 
     def _spawn_reflection(self, uid: int, user_text: str, reply: str, name: str) -> None:
         if not settings.reflection_enabled or self.memory is None:
@@ -842,17 +1239,29 @@ class AutoReply:
 
     # ------------------------------------------------------------ 说完再补一句
     def _spawn_followup(
-        self, uid: int, name: str, bubbles: list[str], ctx: dict[str, str]
+        self,
+        uid: int,
+        name: str,
+        bubbles: list[str],
+        ctx: dict[str, str],
+        history: list[dict[str, str]] | None = None,
     ) -> None:
         if not settings.followup_enabled or self.brain is None:
             return
         if self.rng.random() >= settings.followup_probability:
             return
-        task = asyncio.create_task(self._followup(uid, name, bubbles, ctx))
+        task = asyncio.create_task(self._followup(uid, name, bubbles, ctx, history or []))
         self._reflect_tasks.add(task)
         task.add_done_callback(self._reflect_tasks.discard)
 
-    async def _followup(self, uid: int, name: str, bubbles: list[str], ctx: dict[str, str]) -> None:
+    async def _followup(
+        self,
+        uid: int,
+        name: str,
+        bubbles: list[str],
+        ctx: dict[str, str],
+        history: list[dict[str, str]] | None = None,
+    ) -> None:
         started = time.time()
         delay = self.rng.uniform(settings.followup_delay_min, settings.followup_delay_max)
         await asyncio.sleep(delay)
@@ -864,13 +1273,20 @@ class AutoReply:
             return
         blocks = [block for block in ctx.values() if block]
         instruction = (
-            f"你刚对他说完最后一句：「{bubbles[-1]}」\n"
-            "现在你又想起一句没说的，想再补一句给他。不超过 20 个字，口语，别重复刚才的意思，"
-            "不要解释，不要加引号。只输出这句话。"
+            "上面是你们刚聊的，最后一句是你说的。\n"
+            "如果你还有一句真的想接着说（顺势的、具体的），就补一句，不超过 20 个字，口语，别重复刚才的意思；"
+            "如果没什么可补的、或者补了会和他说的/你刚说的对不上，就只输出 NO。"
         )
         messages = [{"role": "system", "content": self.brain.persona()}]
+        messages.append({"role": "system", "content": CONTINUITY_RULES})
         if blocks:
             messages.append({"role": "system", "content": "\n\n".join(blocks)})
+        for item in (history or [])[-8:]:
+            role = item.get("role")
+            content = str(item.get("content") or "").strip()
+            if role in ("user", "assistant") and content:
+                messages.append({"role": role, "content": content})
+        messages.append({"role": "assistant", "content": bubbles[-1]})
         messages.append({"role": "user", "content": instruction})
         try:
             out = await self.brain.complete(messages, temperature=1.0, max_tokens=80)
@@ -878,7 +1294,9 @@ class AutoReply:
             log.exception("补话生成失败")
             return
         text = (out.get("text") or "").strip().strip("「」\"'")
-        if not text or len(text) > 80:
+        if not text or text.upper().startswith("NO") or text in ("不补", "算了", "没什么"):
+            return
+        if len(text) > 80:
             return
         try:
             await self.actions.send_text("private", uid, text)
@@ -898,6 +1316,7 @@ class AutoReply:
 
     # ------------------------------------------------------------ 手动调试
     async def simulate(self, uid: int, text: str, name: str = "") -> dict[str, Any]:
+        personas.use(personas.active(uid))
         """绕过 QQ 事件，直接走一遍「建上下文 → 调大脑 → 发送」。"""
         t0 = time.perf_counter()
         self._capture_memory(uid, text)

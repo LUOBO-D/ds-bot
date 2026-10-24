@@ -51,7 +51,7 @@ def _clamp(value: float, low: float = 0.0, high: float = 100.0) -> float:
 
 
 def _kv_key() -> str:
-    return f"traits:{personas.active() or 'default'}"
+    return f"traits:{personas.current() or 'default'}"
 
 
 class Personality:
@@ -114,7 +114,7 @@ class Personality:
             "dims": dict(DIMS),
             "narrative": self._state.get("narrative") or "",
             "narrative_at": self._state.get("narrative_at"),
-            "marks": self.store.trait_marks(limit=10, persona=personas.active()),
+            "marks": self.store.trait_marks(limit=10, persona=personas.current()),
             "stats": self.stats,
         }
 
@@ -170,7 +170,7 @@ class Personality:
             before = {key: round(float(self._state["base"][key]) - base_changed[key], 2) for key in base_changed}
             after = {key: round(float(self._state["base"][key]), 2) for key in base_changed}
             self.store.add_trait_mark(
-                persona=personas.active(),
+                persona=personas.current(),
                 kind="event",
                 source=source,
                 note=note[:200],
@@ -195,7 +195,7 @@ class Personality:
             base = float(self._state["base"][key])
             self._state["now"][key] = _clamp(now + (base - now) * rate)
 
-        marks = self.store.trait_marks(limit=1, persona=personas.active())
+        marks = self.store.trait_marks(limit=1, persona=personas.current())
         last_mark = float(marks[0]["at"]) if marks else 0.0
         quiet_days = (time.time() - last_mark) / 86400 if last_mark else 999
         if quiet_days >= settings.traits_base_quiet_days:
@@ -269,7 +269,7 @@ class Personality:
         days = (time.time() - float(self._state.get("narrative_at") or 0)) / 86400
         if not force and days < settings.traits_narrative_days:
             return {"skipped": "too soon"}
-        marks = self.store.trait_marks(limit=8, persona=personas.active())
+        marks = self.store.trait_marks(limit=8, persona=personas.current())
         base = self.base
         dims_text = "、".join(f"{DIMS[k]}{base[k]:.0f}" for k in DIMS)
         marks_text = "\n".join(
@@ -277,7 +277,7 @@ class Personality:
             f"{(m.get('note') or m.get('source') or '')[:60]}（{json.dumps(m.get('dims') or {}, ensure_ascii=False)}）"
             for m in marks
         ) or "（最近没什么大事）"
-        recent = self.store.memories(kind="identity", limit=2, persona=personas.active())
+        recent = self.store.memories(kind="identity", limit=2, persona=personas.current())
         prev = "\n".join(f"- {item.get('content')}" for item in recent) or "（无）"
         payload = (
             f"今天的日期：{datetime.now().strftime('%Y-%m-%d')}\n"
@@ -302,7 +302,8 @@ class Personality:
                     {"role": "user", "content": payload},
                 ],
                 temperature=0.6,
-                max_tokens=300,
+                max_tokens=800,
+                model=settings.background_model,
             )
         except BrainError as exc:
             self.stats["last_error"] = str(exc)
@@ -320,7 +321,7 @@ class Personality:
             kind="identity",
             source="narrative",
             salience=0.8,
-            persona=personas.active(),
+            persona=personas.current(),
         )
         self.stats["narratives"] = int(self.stats.get("narratives") or 0) + 1
         self.save()

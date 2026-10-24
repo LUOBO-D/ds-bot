@@ -33,3 +33,33 @@ git check-ignore -v .env data/qqbot.db .qzone/cookies.json
 - QQ 空间相关接口来自逆向，随时可能失效。
 - 本项目对「模型被提示词注入后做了危险动作」没有沙箱保护：它只会在你给它的权限内发消息。
   如果接入不可信群聊，建议关闭自动回复或限制在白名单。
+
+## 发布前自检（`scripts/check_secrets.py`）
+
+提交或开源发布前，先跑一遍：
+
+```bash
+python scripts/check_secrets.py            # 扫 git 跟踪的文件
+python scripts/check_secrets.py --staged   # 只扫暂存区（pre-commit 钩子用）
+python scripts/check_secrets.py --history  # 扫历史提交里新增过的行
+python scripts/check_secrets.py --json     # 机器可读
+```
+
+会检查：
+
+- `sk-…` / `AIza…` / 火山 `ak-` 之类 API Key，`API_KEY=`、`ACCESS_TOKEN=` 赋值
+- `Bearer <值>`、JWT、`-----BEGIN PRIVATE KEY-----`、32 位以上高熵十六进制串
+- 带上下文的 QQ 号（`qq`/`uin`/`account`/`账号`/`好友`/`target` 同行时）
+
+命中退出码为 1，并打印 `文件:行号` + 打码后的值。确认是误报可以：
+
+1. 把路径子串写进仓库根的 `.secretsignore`（每行一条，支持注释），或
+2. 单次提交加 `--no-verify` 跳过钩子。
+
+安装 pre-commit 钩子：
+
+```bash
+python scripts/check_secrets.py --install-hook
+```
+
+钩子只跑 `--staged`，只检查本次要提交的内容，不会拖慢日常提交。
