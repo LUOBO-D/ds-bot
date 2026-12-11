@@ -10,6 +10,16 @@
   <img alt="license" src="https://img.shields.io/badge/license-MIT-green">
 </p>
 
+## English Introduction
+
+**ds-bot** brings an AI companion into QQ. Built on NapCat (OneBot 11) and FastAPI, it can chat in private and group conversations, send images and stickers, understand pictures, transcribe voice messages, and post to QZone — powered by any OpenAI-compatible Chat Completions API (DeepSeek by default; just swap the `base_url` and model to switch providers).
+
+It is not a customer-service bot. It is a persona framework designed to feel like a person: switchable character cards, long-term memory with nightly consolidation, mood and daily-life simulation, sticker collecting, and occasional proactive messages. Each persona keeps its own isolated memory, mood, and life thread.
+
+**Roadmap:** Grok API integration is next — evaluating Grok's vision, voice, and long-context memory in real companion scenarios, and sharing feedback with the Grok team.
+
+Tech stack: Python 3.10+, FastAPI, NapCatQQ, SenseVoice (optional local speech recognition). MIT licensed.
+
 ---
 
 ## 这是什么
